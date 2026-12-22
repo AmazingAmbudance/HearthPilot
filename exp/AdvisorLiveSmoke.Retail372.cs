@@ -128,6 +128,7 @@ internal static partial class TurnValueExperiment
         VerifyStoredTreantAndOldGodAlias();
         VerifyCthunDruid();
         VerifyDormantLiveSync();
+        VerifyOverloadLiveSync();
         VerifyUnknownDeadMinions();
         VerifyUnknownHandMinionFallback();
         VerifyFelwoodTreantLiveProgress();
@@ -613,6 +614,18 @@ internal static partial class TurnValueExperiment
             dormant = game.Player2.BoardZone.Single(card => card.Card.Id == "CORE_UNG_809");
             Assert(!dormant.IsDormant && !dormant.Untouchable && dormant.AttackDamage == 4 && dormant.Health == 5,
                 "live dormant minion did not awaken with its hidden +3/+3 buff");
+        }
+
+        void VerifyOverloadLiveSync()
+        {
+            // The client counts overloaded crystals in RESOURCES_USED as well as OVERLOAD_LOCKED.
+            var request = Request("SHAMAN", []);
+            request.OwnHero.BaseMana = 5;
+            request.OwnHero.UsedMana = 4;
+            request.OwnHero.OverloadLocked = 1;
+            var game = Build(request);
+            Assert(game.Player1.RemainingMana == 1 && game.Player1.OverloadLocked == 1,
+                $"overload was charged twice ({game.Player1.RemainingMana} mana left instead of 1)");
         }
 
         void VerifyStoredTreantAndOldGodAlias()
