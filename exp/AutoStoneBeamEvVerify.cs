@@ -1058,6 +1058,93 @@ internal static partial class TurnValueExperiment
                 $"Replay did not score the zero-task states and greedily finish the exhausted paths (opaque worlds={opaque}).");
         });
 
+        Verify("shaman_soldier_lethal_placements", () =>
+        {
+            var game = Fixture(Cards.FromId("HERO_02"));
+            var own = game.CurrentPlayer;
+            own.BaseMana = 10;
+            own.Opponent.Hero.Health = 2;
+            var wisp = (Minion)Add(own, "CS2_231", Zone.PLAY);
+            wisp.IsExhausted = false;
+            ((Minion)Add(own, "CS2_182", Zone.PLAY)).IsExhausted = true;
+            var play = Add(own, "CATA_497", Zone.HAND);
+            var state = Fair(game, 1, 0);
+            var raw = own.Options().OfType<PlayCardTask>().Where(t => t.Source.Id == play.Id).ToArray();
+            foreach (var task in raw)
+            {
+                var branch = state.Apply(BotAction.From(task)).FingerprintGame;
+                var actor = branch.CurrentPlayer;
+                Apply(branch, actor.Options().Single(t => t.PlayerTaskType == PlayerTaskType.MINION_ATTACK &&
+                    t.Source.Id == wisp.Id && t.Target == actor.Opponent.Hero));
+                Require((actor.PlayState == PlayState.WON) == (task.ZonePosition == 0),
+                    "Only the leftmost Soldier should buff the ready Wisp for lethal.");
+            }
+            CheckPlacements(state, play.Id, 0, 1, 2);
+        });
+
+        Verify("warlock_soldier_placements", () =>
+        {
+            var game = Fixture(Cards.FromId("HERO_07"));
+            var own = game.CurrentPlayer;
+            own.BaseMana = 10;
+            var left = Add(own, "CS2_231", Zone.PLAY);
+            var right = Add(own, "CS2_182", Zone.PLAY);
+            var play = Add(own, "CATA_725", Zone.HAND);
+            var next = Add(own, "CS2_120", Zone.HAND);
+            var state = Fair(game, 1, 0);
+            var raw = own.Options().OfType<PlayCardTask>().Where(t => t.Source.Id == play.Id).ToArray();
+            foreach (var task in raw)
+            {
+                var branch = state.Apply(BotAction.From(task)).FingerprintGame;
+                var actor = branch.CurrentPlayer;
+                Apply(branch, EndTurnTask.Any(actor));
+                Require(actor.BoardZone.Any(m => m.Id == left.Id) == (task.ZonePosition != 0) &&
+                    actor.BoardZone.Any(m => m.Id == right.Id) == (task.ZonePosition != 1),
+                    "The Soldier should consume only its right neighbor.");
+            }
+            CheckPlacements(state, play.Id, 0, 1, 2);
+            var after = state.Apply(BotAction.From(raw.Single(t => t.ZonePosition == 2)));
+            CheckPlacements(after, next.Id, 0, 1, 2, 3, 4);
+        });
+
+        Verify("generated_aura_placements", () =>
+        {
+            var game = Fixture(Cards.FromId("HERO_02"));
+            var own = game.CurrentPlayer;
+            own.BaseMana = 10;
+            for (int i = 0; i < 3; i++) Add(own, "CS2_231", Zone.PLAY);
+            var cards = new[] { "CATA_153", "CATA_565", "CATA_722" }
+                .Select(id => Add(own, id, Zone.HAND)).ToArray();
+            var yeti = Add(own, "CS2_182", Zone.HAND);
+            var state = Fair(game, 1, 0);
+            foreach (var card in cards) CheckPlacements(state, card.Id, 0, 1, 2, 3);
+            CheckPlacements(state, yeti.Id, 3);
+        });
+
+        Verify("herald_profile_placements", () =>
+        {
+            var game = Fixture(Cards.FromId("HERO_01"));
+            var own = game.CurrentPlayer;
+            own.BaseMana = 10;
+            Add(own, "CS2_231", Zone.PLAY);
+            var herald = Add(own, "CATA_497", Zone.HAND);
+            CheckPlacements(Fair(game, 1, 0), herald.Id, 1);
+            own[SabberStoneCore.Actions.HeraldRules.Profile] = (int)CardClass.WARLOCK;
+            CheckPlacements(Fair(game, 1, 0), herald.Id, 0, 1);
+        });
+
+        void CheckPlacements(FairBotState state, int source, params int[] expected)
+        {
+            var legal = state.FingerprintGame.CurrentPlayer.Options();
+            var filtered = AutoFilterActions(legal, state.Facts, false);
+            var slots = filtered.OfType<PlayCardTask>().Where(t => t.Source.Id == source).Select(t => t.ZonePosition).ToArray();
+            Require(slots.SequenceEqual(expected), $"{state.FingerprintGame.IdEntityDic[source].Card.Id}: " +
+                $"expected slots [{string.Join(",", expected)}], got [{string.Join(",", slots)}].");
+            Require(filtered.SequenceEqual(V7FilterActions(legal, state.Facts, false)) &&
+                filtered.Select(BotAction.From).SequenceEqual(AutoSearchTasks(state).Select(BotAction.From)),
+                "Root and continuation placement filters disagree.");
+        }
+
         Verify("transpositions_and_positional_roots", () =>
         {
             var game = Fixture();
@@ -1186,12 +1273,13 @@ internal static partial class TurnValueExperiment
             }
         }
 
-        Game Fixture()
+        Game Fixture(Card hero = null)
         {
+            hero ??= mage;
             var game = new Game(new GameConfig
             {
-                Player1HeroClass = CardClass.MAGE, Player2HeroClass = CardClass.MAGE,
-                Player1HeroCard = mage, Player2HeroCard = mage, Player1Deck = [.. deck.Main], Player2Deck = [.. deck.Main],
+                Player1HeroClass = hero.Class, Player2HeroClass = CardClass.MAGE,
+                Player1HeroCard = hero, Player2HeroCard = mage, Player1Deck = [.. deck.Main], Player2Deck = [.. deck.Main],
                 FormatType = FormatType.FT_WILD, RandomSeed = 1, StartPlayer = 1, Shuffle = false, DrawWithRandom = false,
                 SkipMulligan = true, History = true, Logging = false
             });

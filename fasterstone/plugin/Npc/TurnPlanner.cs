@@ -5,6 +5,7 @@ using SabberStoneCore.Enums;
 using SabberStoneCore.Auras;
 using SabberStoneCore.Model;
 using SabberStoneCore.Tasks.PlayerTasks;
+using HeraldRules = SabberStoneCore.Actions.HeraldRules;
 
 public sealed class PlannedTurn
 {
@@ -601,13 +602,19 @@ internal sealed class TurnBeam : INodeJob
     private static bool AdjacentAura(IAura aura) => aura is SabberStoneCore.Auras.AdjacentAura
         || aura is Aura ranged && ranged.Type == AuraType.ADJACENT
         || aura is IEnumerable<IAura> children && children.Any(AdjacentAura);
-    private const byte StaticPosition = 1, AdjacentText = 2, Outcast = 4;
+    private const byte StaticPosition = 1, AdjacentText = 2, Outcast = 4, SummonsAura = 8, Herald = 16;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> PositionMetadata =
         new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
     private static readonly Func<string, byte> ReadPositionMetadata = id => {
         var definition = Cards.FromId(id);
         byte flags = (definition.Text ?? "").IndexOf("adjacent", StringComparison.OrdinalIgnoreCase) >= 0 ? AdjacentText : (byte)0;
         if (PositionTags.Any(tag => definition[tag] != 0) || AdjacentAura(definition.Power?.Aura)) flags |= StaticPosition;
+        // ConsumeNeighbor is an end-of-turn trigger, not an aura or a native adjacency tag.
+        if (id is "CATA_725t" or "CATA_726t" or "CATA_726t1") flags |= StaticPosition;
+        // The appendage owns the aura. Do not mark the body as a permanent positional partner.
+        if (definition.ColossalAppendageIds?.Any(part => AdjacentAura(Cards.FromId(part).Power?.Aura)) == true)
+            flags |= SummonsAura;
+        if (definition[HeraldRules.Keyword] != 0) flags |= Herald;
         return flags;
     };
     private static byte Metadata(string id) => PositionMetadata.GetOrAdd(id, ReadPositionMetadata);
@@ -637,6 +644,28 @@ internal sealed class TurnBeam : INodeJob
         return silenced ? flags & ~StaticPosition : flags;
     }
     private static bool Positional(FairCard card) => (PlacementFlags(card) & StaticPosition) != 0;
+    private static bool PositionalPlay(FairFacts facts, FairCard source)
+    {
+        int flags = PlacementFlags(source);
+        if ((flags & (StaticPosition | SummonsAura)) != 0) return true;
+        if ((flags & Herald) == 0) return false;
+
+        // Match HeraldRules.Class using only public facts. A shared Herald card can summon
+        // different Soldiers in different games; never cache its resolved class by card ID.
+        facts.Own.PublicTags.TryGetValue(HeraldRules.Profile, out int profile);
+        var cls = (CardClass)profile;
+        if (HeraldRules.Soldier(cls) == null) cls = HeroClass(facts.Own);
+        if (HeraldRules.Soldier(cls) == null)
+        {
+            var card = Cards.FromId(source.CardId);
+            cls = card[GameTag.MULTIPLE_CLASSES] == 0 && HeraldRules.Soldier(card.Class) != null
+                ? card.Class : HeroClass(facts.Opponent);
+        }
+        return cls is CardClass.SHAMAN or CardClass.WARLOCK;
+
+        static CardClass HeroClass(FairPlayer player) => player.Hero.Tags.TryGetValue(GameTag.CLASS, out int value)
+            ? (CardClass)value : Cards.FromId(player.Hero.CardId).Class;
+    }
     private static double PartnerValue(FairCard card) => card.Attack * 2.2 + card.Health * 1.2
         + card.Cost * .6 + (card.DivineShield ? 4 : 0) + (card.Taunt ? 2 : 0);
     private struct PlacementBoard
@@ -693,7 +722,7 @@ internal sealed class TurnBeam : INodeJob
             if (facts.Own.Hand[i].EntityId == action.Source) { source = facts.Own.Hand[i]; break; }
         if (source == null || source.Type != CardType.MINION) { kept.Add(first); return; }
         partners.Initialize(facts.Own.Board);
-        if (Positional(source) || partners.HasPositionalPartner) { kept.AddRange(options); return; }
+        if (partners.HasPositionalPartner || PositionalPlay(facts, source)) { kept.AddRange(options); return; }
 
         var last = options[options.Count - 1];
         if (!source.Taunt) { kept.Add(last); return; }
