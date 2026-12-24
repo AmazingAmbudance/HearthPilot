@@ -407,7 +407,7 @@ def test_invalid_payload_never_reaches_model_and_next_cell_recovers(rpc, use_nat
     client = Client(rpc, 0)
     valid = header(rpc, 0)
     bad_rows = [slim_row()[:-1], slim_row() + b"\x00", slim_row(flags=b"\x02"),
-                slim_row(deck=struct.pack("<iif", 1, 7, 1)), slim_row(roles=b"\x08" + bytes(5)),
+                slim_row(deck=struct.pack("<iif", 1, 7, 1)), slim_row(roles=b"\x09" + bytes(5)),
                 slim_row(dense=struct.pack("<f", np.nan) + bytes(127 * 4)),
                 slim_row(action_flags=struct.pack("<4f", 0, 1, 2, np.inf)),
                 slim_row(actions=struct.pack("<i5h2i", 1, 11, 0, 2, 0, 0, 6, 0))]
@@ -425,6 +425,20 @@ def test_invalid_payload_never_reaches_model_and_next_cell_recovers(rpc, use_nat
             rpc.worker._predict_prepared.assert_not_called()
             client.write(seq + 1, valid + slim_row())
             assert client.read(seq + 1) == struct.pack("<Bifif", 0, 1, 3, 1, -3)
+    finally:
+        client.close()
+
+
+@windows
+@pytest.mark.parametrize("use_native", [False, pytest.param(True, marks=packed)])
+def test_slim_shm_folds_second_half_for_legacy_slot(rpc, use_native):
+    client = Client(rpc, 0)
+    try:
+        with patch.object(native, "_native", native._native if use_native else None):
+            client.write(1, header(rpc, 0) + slim_row(roles=b"\x08" + bytes(5)))
+            assert client.read(1).startswith(b"\x00")
+            prepared = rpc.worker._predict_prepared.call_args.args[6]
+            assert prepared[0]["tok_comp_roles"][0, 0] == 2
     finally:
         client.close()
 

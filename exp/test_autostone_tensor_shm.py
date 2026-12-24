@@ -3,6 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import struct
 import subprocess
@@ -49,6 +50,19 @@ def tensor_frame(rows, cfg=CFG, *, fingerprint=42, slot=0):
         offsets[name] = len(payload)
         payload.extend(values.tobytes())
     return payload, offsets
+
+
+@pytest.mark.parametrize("role_vocab, expected", [(8, 2), (9, 8)])
+def test_tensor_second_half_role_uses_checkpoint_vocab(role_vocab, expected):
+    cfg = replace(CFG, comp_role_vocab=role_vocab)
+    row = make_row(3, 2)
+    row["tok_comp_roles"][0, 0] = 8
+    payload, offsets = tensor_frame([row], cfg)
+    assert shm.decode_tensor(payload, cfg, VOCAB_SIZE, 42)[0]["tok_comp_roles"][0, 0] == expected
+    assert payload[offsets["tok_comp_roles"]] == 8
+    payload[offsets["tok_comp_roles"]] = 9
+    with pytest.raises(ValueError, match="Invalid token component role"):
+        shm.decode_tensor(payload, cfg, VOCAB_SIZE, 42)
 
 
 @contextmanager
@@ -119,7 +133,7 @@ def test_header_lengths_bounds_masks_and_snapshot():
         ("dense_meta", "B", 2), ("lengths", "B", 3), ("dense", "f", np.inf),
         ("deck", "i", -1), ("played", "i", VOCAB_SIZE + 1), ("deck_counts", "f", np.nan),
         ("tok_zone", "B", 9), ("tok_ids", "i", -1), ("tok_comp_ids", "i", VOCAB_SIZE + 1),
-        ("tok_comp_roles", "B", 8), ("tok_attrs", "f", np.nan), ("tok_mask", "B", 2),
+        ("tok_comp_roles", "B", 9), ("tok_attrs", "f", np.nan), ("tok_mask", "B", 2),
         ("act_info", "h", 12), (offsets["act_info"] + 2, "h", 5), ("act_ids", "i", -1),
         ("act_flags", "f", -np.inf), ("act_mask", "B", 0),
     ]:

@@ -11,7 +11,8 @@ from weakref import WeakKeyDictionary
 import numpy as np
 import torch
 
-from train_autostone import EVENT_FIELDS, AutoStoneNet, mask_eot_dead_features_row, state_fields, strip_global_dead_tags_row
+from train_autostone import (EVENT_FIELDS, AutoStoneNet, mask_eot_dead_features_row,
+                            normalize_comp_roles_rows, state_fields, strip_global_dead_tags_row)
 
 try:
     from autostone_native_validate import try_gather, try_pack
@@ -127,7 +128,7 @@ def _validate_slim(rows, cfg, vocab_size, policy, slot_count):
     floats = ["dense", "deck_counts", "played_counts", "tok_attrs"]
     if cfg.max_comp:
         cards.append("tok_comp_ids")
-        check(joined("tok_comp_roles"), 8, "Invalid token component role")
+        check(joined("tok_comp_roles"), cfg.comp_role_vocab, "Invalid token component role")
     if policy:
         cards.append("act_ids")
         floats.append("act_flags")
@@ -156,7 +157,7 @@ def _validate(rows, cfg, vocab_size, policy, slot_count=256):
         if cfg.max_comp:
             cards.append(row["tok_comp_ids"])
             roles = row["tok_comp_roles"]
-            if roles.max(initial=0) >= 8 or roles.min(initial=0) < 0:
+            if roles.max(initial=0) >= cfg.comp_role_vocab or roles.min(initial=0) < 0:
                 raise ValueError("Invalid token component role")
         if policy:
             cards.append(row["act_ids"])
@@ -416,9 +417,10 @@ def _parent_groups(jobs):
 class _ServingLookup:
     """Select a bit-exact projection table for each flattened GEMM size."""
 
-    def __init__(self, table, project):
+    def __init__(self, table, project, role_vocab=8):
         self.tables = [table]
         self.project = project
+        self.role_vocab = role_vocab
         self.by_size = {}
 
     def _select(self, size, components):
@@ -430,7 +432,8 @@ class _ServingLookup:
         offsets = torch.arange(size, device=candidate.device)
         for start in range(0, len(candidate), size):
             index = (offsets + start).clamp_max_(len(candidate) - 1)
-            actual = (self.project(index // 8, index % 8) if components else self.project(index))
+            actual = (self.project(index // self.role_vocab, index % self.role_vocab)
+                      if components else self.project(index))
             chunk = candidate[start:start + size]
             chunk.copy_(actual[:len(chunk)])
         for table in self.tables:
@@ -452,7 +455,7 @@ class _ServingLookup:
             table = self.by_size[size]
             if table is None:
                 return self.project(ids) if roles is None else self.project(ids, roles)
-        index = ids if roles is None else ids * 8 + roles
+        index = ids if roles is None else ids * self.role_vocab + roles
         return torch.nn.functional.embedding(index, table)
 
 
@@ -496,7 +499,8 @@ def _serving_model(model, device, *, fp32=False, dtype=torch.bfloat16):
     # BF16 path still checks the exact reduction order for each flattened size.
     check_order = not fp32 and dtype == torch.bfloat16
     serving.embed_card = _ServingLookup(cards, reference.embed_card if check_order else None)
-    serving.project_components = _ServingLookup(comp_table, reference.project_components if check_order else None)
+    serving.project_components = _ServingLookup(comp_table, reference.project_components if check_order else None,
+                                               model.config.comp_role_vocab)
     serving.project_fallback = _ServingLookup(tok_fallback_table, reference.project_fallback if check_order else None)
     return serving, _serving_bytes(serving)
 
@@ -1343,6 +1347,7 @@ def predict_fast(model, vocab_size, cfg, opcode, rows, tag406_id=0, *, device, b
     if device is None:
         return NotImplemented
     policy = opcode in (1, 3)
+    rows = normalize_comp_roles_rows(rows, cfg)
     _validate(rows, cfg, vocab_size, policy, model.slot_emb.num_embeddings)
     if policy:
         rows = prepare_policy_rows(rows, cfg, global_strip_ids)

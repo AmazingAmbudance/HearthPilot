@@ -155,6 +155,17 @@ class EntityState:
         return _to_int(self.tags.get(name), default)
 
 
+_ASSEMBLE_HALF_TAGS = (
+    ("CRAFTABLE_FIRST_HALF_DBID", "4572"),
+    ("CRAFTABLE_SECOND_HALF_DBID", "4573"),
+)
+
+
+def _assemble_half_dbf_ids(entity):
+    return tuple(next((value for tag in tags if (value := entity.itag(tag)) > 1), 0)
+                 for tags in _ASSEMBLE_HALF_TAGS)
+
+
 @dataclass
 class _ActionBlock:
     depth: int
@@ -1165,6 +1176,7 @@ class PowerLogTracker:
                 "type": m.group(4),
                 "count_max": int(m.group(5)) if m.group(5) else 3,
                 "source_card_id": "",
+                "source_entity_id": None,
                 "entities": [],
                 "discover_layout": True,
                 "effect_card_id": "",
@@ -1183,6 +1195,9 @@ class PowerLogTracker:
         ms = RE_CHOICE_SRC.match(body)
         if ms:
             src_raw = ms.group(1)
+            source_id = RE_BRACKET_ID.search(src_raw)
+            if source_id:
+                self.pending_choice["source_entity_id"] = int(source_id.group(1))
             mcid = re.search(r"cardId=(\S+)", src_raw)
             if mcid:
                 self.pending_choice["source_card_id"] = normalize_card_id(mcid.group(1))
@@ -1368,6 +1383,51 @@ class PowerLogTracker:
             return attached
         return list(self.captured_cards.get(entity.id, ()))
 
+    def _add_assemble_choice_layout(self, req):
+        source = self.entities.get(self.pending_choice.get("source_entity_id"))
+        target_id = source.itag("ASSEMBLE_TARGET") if source else 0
+        options = req["choiceOptions"]
+        markers = [
+            tuple(any(self.entities[opt["entityId"]].itag(tag) == 1 for tag in tags)
+                  for tags in _ASSEMBLE_HALF_TAGS)
+            for opt in options
+        ]
+        if target_id <= 0 and not any(any(pair) for pair in markers):
+            return False
+
+        req["choiceLayout"] = "assemble"
+        body = self.entities.get(target_id) if target_id > 0 else None
+        if body is not None:
+            req["assembleBodyCardId"] = body.card_id
+            req["assembleTarget"] = {
+                "entityId": body.id, "cardId": body.card_id,
+                "cost": body.itag("COST"), "attack": body.itag("ATK"), "health": body.itag("HEALTH"),
+            }
+
+        # Retail marks the opposite half from the slot the user clicks.
+        slots = [None if first == second else ("first" if second else "second")
+                 for first, second in markers]
+        sides = ("left", "right")
+        donors = list(dict.fromkeys(opt["cardId"] for opt in options))
+        split = None
+        if len(donors) == 1 and None not in slots:
+            # Top then bottom is the only way to continue within a column.
+            restarts = [i for i, pair in enumerate(zip(slots, slots[1:]), start=1)
+                        if pair != ("first", "second")]
+            if len(restarts) <= 1:
+                split = restarts[0] if restarts else len(slots)
+
+        for index, (opt, slot) in enumerate(zip(options, slots)):
+            if len(donors) == 2:
+                side = sides[donors.index(opt["cardId"])]
+            elif split is not None:
+                side = "left" if index < split else "right"
+            else:
+                side = None
+            opt["assembleSide"] = side
+            opt["assembleSlot"] = slot
+        return True
+
     def build_choice_request(self):
         if not self.pending_choice or not self.pending_choice["entities"]:
             return None
@@ -1388,6 +1448,8 @@ class PowerLogTracker:
                 "darkGiftCardId": self._dark_gift_card_id(e),
             })
         req["choiceOptions"] = opts
+        if req["choiceType"] == "GENERAL" and self._add_assemble_choice_layout(req):
+            return req
         return req
 
     def is_our_main_turn(self):
@@ -1505,8 +1567,10 @@ class PowerLogTracker:
         if choice and choice["type"] == "GENERAL":
             if self.has_task_list_stream and choice.get("task_list") and self.last_ended_task_list < choice["task_list"]:
                 return None
-            if choice["discover_layout"] and (choice["count_min"], choice["count_max"]) == (1, 1):
-                return self.build_choice_request()
+            if (choice["count_min"], choice["count_max"]) == (1, 1):
+                req = self.build_choice_request()
+                if req and (req.get("choiceLayout") == "assemble" or choice["discover_layout"]):
+                    return req
             return None
         if choice and choice["type"] == "TARGET":
             if (choice.get("count_min"), choice.get("count_max")) == (1, 1) and choice.get("entities"):
@@ -1799,6 +1863,7 @@ class PowerLogTracker:
                             num_turns_in_play = max(2, num_turns_in_play)
             dormant_turns = self._attached_dormant_turns(e) if ct == "MINION" else 0
             dormant = max(e.itag("DORMANT"), dormant_turns)
+            first_dbf, second_dbf = _assemble_half_dbf_ids(e)
             dto = {
                 "entityId": e.id,
                 "zonePosition": e.itag("ZONE_POSITION"),
@@ -1834,6 +1899,8 @@ class PowerLogTracker:
                 "cooldown": e.itag("LOCATION_ACTION_COOLDOWN"),
                 "modularPart1": e.itag("MODULAR_ENTITY_PART_1"),
                 "modularPart2": e.itag("MODULAR_ENTITY_PART_2"),
+                "assembleFirstHalfDbfId": first_dbf,
+                "assembleSecondHalfDbfId": second_dbf,
                 "scriptData1": e.itag("TAG_SCRIPT_DATA_NUM_1"),
                 "scriptData2": e.itag("TAG_SCRIPT_DATA_NUM_2"),
             }
@@ -1917,12 +1984,15 @@ class PowerLogTracker:
                 if e.card_id == "BE_557e2" and zone in ("PLAY", "SETASIDE"):
                     own_setesh_turns = max(own_setesh_turns, max(1, e.itag("TAG_SCRIPT_DATA_NUM_1", 2)))
                 if zone == "HAND":
+                    first_dbf, second_dbf = _assemble_half_dbf_ids(e)
                     own_hand.append((e.itag("ZONE_POSITION", 99), {
                         "entityId": e.id, "cardId": e.card_id,
                         "cardType": ct, "zonePosition": e.itag("ZONE_POSITION"),
                         "cost": e.itag("COST"), "attack": e.itag("ATK"), "health": e.itag("HEALTH"),
                         "modularPart1": e.itag("MODULAR_ENTITY_PART_1"),
                         "modularPart2": e.itag("MODULAR_ENTITY_PART_2"),
+                        "assembleFirstHalfDbfId": first_dbf,
+                        "assembleSecondHalfDbfId": second_dbf,
                         "scriptData1": e.itag("TAG_SCRIPT_DATA_NUM_1"),
                         "scriptData2": e.itag("TAG_SCRIPT_DATA_NUM_2"),
                         "poweredUp": e.card_id == "BE_EVENT_104" and e.itag("POWERED_UP") == 1,
@@ -2089,16 +2159,19 @@ class PowerLogTracker:
                    c.get("storedSpellCardId", ""), tuple(c.get("capturedCardIds", ())),
                    c["cantPlay"], c["lockEnchantment"], c["prepare"],
                    c["preparing"], c["prepared"], c["tradeable"],
-                   c["modularPart1"], c["modularPart2"]) for c in req["ownHand"]),
+                   c["modularPart1"], c["modularPart2"],
+                   c["assembleFirstHalfDbfId"], c["assembleSecondHalfDbfId"]) for c in req["ownHand"]),
             tuple((m["cardId"], m["attack"], m["health"] - m["damage"], m["exhausted"],
                    min(2, m["numTurnsInPlay"]), m["attacksThisTurn"],
                    m.get("oldGodActivationsThisTurn", 0), tuple(m.get("usedAbilities", ())),
                    m["frozen"], m["cantAttack"], m["dormant"], m["cooldown"],
                    m["playedByOpponentLastTurn"], m["modularPart1"], m["modularPart2"],
+                   m["assembleFirstHalfDbfId"], m["assembleSecondHalfDbfId"],
                    tuple(m.get("enchantments", ()))) for m in req["ownBoard"]),
             tuple((m["cardId"], m["attack"], m["health"] - m["damage"], m["taunt"], m["divineShield"],
                    m["stealth"], m["dormant"], m["cantAttack"],
                    m["playedByOpponentLastTurn"], m["modularPart1"], m["modularPart2"],
+                   m["assembleFirstHalfDbfId"], m["assembleSecondHalfDbfId"],
                    tuple(m.get("enchantments", ()))) for m in req["enemyBoard"]),
             tuple((s["cardId"], s["questProgress"]) for s in req["ownSecrets"]),
         )

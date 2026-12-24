@@ -26,7 +26,7 @@ from autostone_fast_inference import (
 from autostone_shm import DeferredResponse, EMPTY_HISTORY, TensorBatch, decode_tensor
 from train_autostone import (
     clock_metrics_from_logits, eot_mask_tag_ids, load_checkpoint, mask_eot_dead_features_row, pack_history,
-    pack_states, strip_global_dead_tags_row,
+    normalize_comp_roles_rows, pack_states, strip_global_dead_tags_row,
 )
 
 
@@ -633,6 +633,7 @@ class InferenceWorker:
         if grouped:
             counts = [len(group) - 1 for group in rows]
             rows = [group[0] for group in rows] + [state for group in rows for state in group[1:]]
+        rows = normalize_comp_roles_rows(rows, cfg)
         policy = opcode in (1, 3)
         started = perf_counter() if sampling is not None else 0
         try:
@@ -1159,6 +1160,8 @@ class Handler(socketserver.StreamRequestHandler):
                  and 32 <= len(rows) <= worker.fast_batch)
         if (shm or stage) and not packed:
             raw_rows = rows[0] if op in (4, 5) else rows
+            raw_rows = normalize_comp_roles_rows(raw_rows, cfg)
+            rows = [raw_rows] if op in (4, 5) else raw_rows
             _validate(raw_rows, cfg, len(vocab), op in (1, 3))
             if not slim:
                 fields = ("dense", "deck_counts", "played_counts", "tok_attrs", "ev_delta", "act_flags")

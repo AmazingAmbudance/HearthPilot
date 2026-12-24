@@ -5,9 +5,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from .encoder import DIMS
-from .encoder_v2 import DIMS_V3
-from .encoder_v2 import catalog
+from .encoder_v2 import catalog, numeric_dims
 from .model import Block, Numeric, V62RawPolicyModel
 
 
@@ -39,6 +37,13 @@ class V622Config:
     dueling_advantage: bool = False
     q_head: bool = False
     max_events: int = 64
+    macro_skip_hidden: int = 0
+    card_id_vocab: int = 0
+    comp_role_vocab: int = 8
+
+    def __post_init__(self):
+        if self.comp_role_vocab not in (8, 9):
+            raise ValueError("comp_role_vocab must be 8 or 9")
 
 
 
@@ -120,13 +125,24 @@ class V622Model(nn.Module):
             self.register_buffer(kind + "_codes", F.pad(F.normalize(rows, dim=-1), (0, 0, 1, 0)))
             for prefix in ("", "src_", "tgt_"):
                 setattr(self, prefix + kind + "_proj", nn.Linear(cfg.ptr_dim, d, bias=False))
-        dims = DIMS_V3 if cfg.categorical else DIMS
+        dims = numeric_dims(cfg.categorical, cfg.comp_role_vocab)
         self.numeric = nn.ModuleDict({k: Numeric(width, d) for k, width in dims.items()})
         self.game_blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_game_layers))
         self.norm = nn.RMSNorm(d, eps=1e-6)
         self.policy_head = nn.Sequential(nn.Linear(3*d, d), nn.SiLU(), nn.Linear(d, 1))
         self.value_head = nn.Sequential(nn.Dropout(cfg.value_dropout), nn.Linear(d, d),
                                         nn.SiLU(), nn.Linear(d, 1))
+        if cfg.macro_skip_hidden > 0:
+            h = cfg.macro_skip_hidden
+            self.macro_value_head = nn.Sequential(
+                nn.LayerNorm(128), nn.Linear(128, h), nn.SiLU(),
+                nn.Dropout(cfg.value_dropout), nn.Linear(h, h), nn.SiLU(), nn.Linear(h, 1))
+            self.macro_res_scale = nn.Parameter(torch.tensor(1.0))
+        else:
+            self.macro_value_head = None
+            self.macro_res_scale = None
+        self.card_id_delta = (nn.Embedding(cfg.card_id_vocab, d, padding_idx=0)
+                              if cfg.card_id_vocab > 0 else None)
         rope(self, cfg, cfg.max_seq_len)
         self.invalidate_card_cache()
         self._init_weights()
@@ -157,6 +173,8 @@ class V622Model(nn.Module):
             elif isinstance(layer, Numeric):
                 layer.scale.fill_(0.04)
         self.tok_emb.weight[0].zero_()
+        if self.card_id_delta is not None:
+            self.card_id_delta.weight.zero_()
 
     def encode_card_bpe(self, card_bpe_ids, card_bpe_mask):
         return self.reader(card_bpe_ids, card_bpe_mask)
@@ -192,6 +210,8 @@ class V622Model(nn.Module):
         else:
             assert not self.training
         cat = catalog(tokenizer)
+        if self.card_id_delta is not None:
+            assert self.card_id_delta.num_embeddings >= cat.size+1, "Card ID vocabulary is smaller than the catalog"
         w = self.tok_emb.weight
         table = w.new_zeros(cat.size+1, *self.reader.card_queries.shape)
         for i in range(1, len(table), batch_size):
@@ -204,9 +224,13 @@ class V622Model(nn.Module):
         self._freeze_reader_cache = allow_train
         if not allow_train:
             scale = self.card_scale.to(self._summary.dtype)
-            self._card_scaled = self._summary * scale
-            self._src_scaled = self.src_card_proj(self._summary) * scale
-            self._tgt_scaled = self.tgt_card_proj(self._summary) * scale
+            eff_summary = self._summary
+            if self.card_id_delta is not None:
+                eff_summary = eff_summary + self.card_id_delta.weight[:len(eff_summary)].to(eff_summary.dtype)
+                eff_summary[0].zero_()
+            self._card_scaled = eff_summary * scale
+            self._src_scaled = self.src_card_proj(eff_summary) * scale
+            self._tgt_scaled = self.tgt_card_proj(eff_summary) * scale
             self._src_scaled[0].zero_()
             self._tgt_scaled[0].zero_()
             self._ptr_cache = {}
@@ -226,6 +250,15 @@ class V622Model(nn.Module):
     def q_values(adv, value_logit):
         return (value_logit.sigmoid().unsqueeze(-1) + adv).clamp(0.0, 1.0)
 
+    def _compute_value(self, h, batch):
+        base = self.value_head(gather(h, batch["value_pos"][:, None])).flatten()
+        if self.macro_value_head is None:
+            return base
+        dense = batch["dense"]
+        assert dense.shape == (h.size(0), 128)
+        macro = self.macro_value_head(dense.to(h.dtype)).flatten()
+        return macro + self.macro_res_scale.to(h.dtype) * base
+
     def forward(self, batch, return_q: bool = False, value_only: bool = False):
         if return_q and self.q_head is None:
             raise ValueError("return_q=True requires q_head=True")
@@ -234,7 +267,13 @@ class V622Model(nn.Module):
         static = cached and not self.training and self._ptr_cache is not None
         if cached:
             table, summary = self._card_cache, self._summary
+            if not static and self.card_id_delta is not None:
+                summary = summary + self.card_id_delta.weight[:len(summary)].to(summary.dtype)
+                # Direct weight slicing bypasses Embedding's padding_idx handling.
+                summary[0].zero_()
         else:
+            if self.card_id_delta is not None:
+                raise ValueError("card_id_delta requires cached global card IDs; uncached batches use local IDs")
             if "card_short_ids" in batch:
                 short = self.reader._forward_chunk(batch["card_short_ids"], batch["card_short_mask"])
                 long = self.reader._forward_chunk(batch["card_long_ids"], batch["card_long_mask"])
@@ -286,13 +325,13 @@ class V622Model(nn.Module):
             x = block(x, self.cos[:length], self.sin[:length], mask)
         h = self.norm(x)
         if value_only and not return_q:
-            return None, self.value_head(gather(h, batch["value_pos"][:, None])).flatten()
+            return None, self._compute_value(h, batch)
         features = torch.cat([gather(h, batch[k]) for k in
                               ("action_pos", "action_src_pos", "action_tgt_pos")], -1)
         scores = self.policy_head(features).squeeze(-1)
         if self.config.dueling_advantage:
             scores = torch.tanh(scores)
-        value = self.value_head(gather(h, batch["value_pos"][:, None])).flatten()
+        value = self._compute_value(h, batch)
         invalid = batch["action_pos"] < 0
         scores = scores.masked_fill(invalid, -torch.inf)
         if not return_q:

@@ -70,6 +70,43 @@ def predict(model, opcode, rows, *, device="cuda", bf16=True):
     return fast.predict_fast(model, VOCAB_SIZE, model.config, opcode, rows, 1, device=device, bf16=bf16)
 
 
+@pytest.mark.parametrize("role_vocab", [8, 9])
+@pytest.mark.parametrize("premasked", [False, True])
+def test_second_half_wire_role_matches_checkpoint(role_vocab, premasked):
+    cfg = replace(CFG, comp_role_vocab=role_vocab)
+    model = make_model("cpu", cfg)
+    row = make_row(3, 2)
+    row["tok_comp_roles"][0, 0] = 8
+    if premasked:
+        row["_premasked"] = True
+    folded = {**row, "tok_comp_roles": row["tok_comp_roles"].copy()}
+    if role_vocab == 8:
+        folded["tok_comp_roles"][0, 0] = 2
+
+    worker = InferenceWorker("cpu", False, False)
+    try:
+        for opcode in (1, 2, 3):
+            expected = worker.predict(model, VOCAB_SIZE, cfg, opcode, [folded])
+            actual = worker.predict(model, VOCAB_SIZE, cfg, opcode, [row])
+            if opcode == 2:
+                np.testing.assert_array_equal(actual, expected)
+            else:
+                assert actual[0][0] == expected[0][0]
+                np.testing.assert_array_equal(actual[0][1], expected[0][1])
+        assert row["tok_comp_roles"][0, 0] == 8
+        row["tok_comp_roles"][0, 0] = 9
+        with pytest.raises(ValueError, match="Invalid token component role"):
+            worker.predict(model, VOCAB_SIZE, cfg, 1, [row])
+    finally:
+        worker.close()
+
+
+def test_nine_role_serving_lookup_uses_correct_card_stride():
+    table = torch.arange(27.0).reshape(-1, 1)
+    lookup = fast._ServingLookup(table, None, role_vocab=9)
+    torch.testing.assert_close(lookup(torch.tensor([1, 2]), torch.tensor([8, 2])), table[[17, 20]])
+
+
 def eager(model, opcode, rows):
     worker = SimpleNamespace(device=torch.device("cuda"), bf16=True, fast_sampling=False)
     with torch.inference_mode():

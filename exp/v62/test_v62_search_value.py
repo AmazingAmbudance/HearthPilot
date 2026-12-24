@@ -166,7 +166,7 @@ class InferenceParityTest(unittest.TestCase):
         self.addCleanup(worker.close)
         model = self.model()
         with patch.object(server, "load_v62", return_value=(model, self.tok)):
-            worker.add_v62(0, None, args)
+            worker.add_v62(0, "checkpoint.pt", args)
         r = self.row
         e, a = deepcopy(r), deepcopy(r)
         e["ev_delta"][-1, 0] += 1

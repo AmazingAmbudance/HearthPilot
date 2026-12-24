@@ -10,4 +10,38 @@
 | `omni_critic.py`、`eot_mask.py` | 全信息价值评估与回合结束（EOT）掩码 |
 | `compare_evals.py`、`soup.py` | 配对评测比较与模型权重平均 |
 
-`dev` 尚未提供 v6.2.3 checkpoints、实验性 C# runner（`autostone-sibling-fork`、`autostone-passive-anchor`、`autostone-cross-diag`）或 zero-search runner（`autostone_autopilot_bridge.py`）。其余模块未导入独立的 `zero_search` 模块，因此未同步配套的 `ZERO_SEARCH.md` 和 `test_zero_search.py`。
+## v7 / S8
+
+`v7_baseline.json` is the frozen S8 manifest. It pins the checkpoints by SHA-256,
+the V62 policy and value ensembles, the auxiliary AutoStoneNet weights, the EOT
+mask, and the opponent search flags. Put the artifacts at the listed
+`checkpoints/v7/...` paths under `HEARTHPILOT_WORK_ROOT` (default: `runs`) or
+the repository root. The binaries and checkpoints are not included.
+
+The mixed TCP server (`gpu_server.py`) combines V62 policy logits with the
+auxiliary AutoStoneNet policy and blends AutoStoneNet value estimates with the
+V62 value ensemble. EOT-only value mode and separate start-of-turn (SOT) and
+opening (Turn0) auxiliary routes are available per model slot. Models that use
+eight component roles fold the new second-half role into the legacy role;
+nine-role checkpoints keep it distinct.
+
+From the repository root:
+
+```sh
+python -m exp.v62.goal60_eval --ckpt learner.pt --opp-preset v7 --out-dir runs/goal60
+python -m exp.v62.collect_v7_data selfplay --first 6800000 --seeds 10 --out-dir runs/v7-selfplay
+python -m exp.v62.collect_v7_data multiworld --first 6810000 --seeds 10 --out-dir runs/v7-multiworld
+python exp/autostone_advisor_bridge.py --v7 --worker path/to/Experiment.dll
+```
+
+Use `--opp-preset r5-3722` for the legacy opponent. Evaluation and collection
+require a compatible experimental engine (`--engine-dll` overrides the default);
+the advisor requires a worker with `autostone-advisor-serve`. The advisor
+only returns advice. For a custom hybrid, use `--v62` with the bridge's
+`--v62-policy-ensemble`, `--v62-value-ensemble` and `--v62-aux-autonet-*` flags.
+
+`exp/v62_value_lab` contains EOT and on-policy corpus builders, multiworld
+collection and packing, value and policy trainers, fused embeddings, and
+checkpoint averaging. Use `python -m exp.v62_value_lab.<module> --help` for
+inputs and outputs. The collector rejects frozen held-out seed intervals, and
+AutoStone `bc` also keeps the public development seed range below 7,000,000.

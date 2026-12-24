@@ -1,6 +1,7 @@
 """Integration tests for the Legend18 statefix engine and patched tokenizer."""
 
 import json
+import shutil
 import subprocess
 import sys
 
@@ -11,8 +12,10 @@ from exp.v62 import audit_decks_pipeline as audit
 
 @pytest.fixture(scope="module")
 def baseline(tmp_path_factory):
-    out = tmp_path_factory.mktemp("legend18")
     engine = audit.ROOT / "exp/bin/fasterstone-statefix-1218/Experiment.dll"
+    if not engine.is_file() or not audit.STATEFIX_TOKENIZER.is_file() or not shutil.which(str(audit.DOTNET)):
+        pytest.skip("Requires the frozen statefix engine, patched tokenizer and .NET")
+    out = tmp_path_factory.mktemp("legend18")
     command = [sys.executable, audit.__file__, "--out-dir", out, "--engine-dll", engine,
                "--tokenizer", audit.STATEFIX_TOKENIZER, "--strict"]
     subprocess.run(command, cwd=audit.ROOT, check=True)

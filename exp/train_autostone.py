@@ -31,6 +31,7 @@ from torch.utils.checkpoint import checkpoint
 from autostone_objectives import action_q_loss, crn_loss, fair_metrics
 
 from autostone_shard_loader import Shard
+from v62.protected_seeds import FORBID, seed_ranges
 from eval_autostone import (DEFAULT_DOTNET, DEFAULT_WORKER, EXP, add_reply_search_options, add_worker_options,
                             check_seed_args, nondefault_search_options, run_sharded_workers, validate_dev_seed_range)
 
@@ -72,8 +73,11 @@ class AutoConfig:
     use_clock_head: bool = False
     history_mode: str = "full"
     eot_mask_version: int = 1
+    comp_role_vocab: int = 8
 
     def __post_init__(self):
+        if self.comp_role_vocab not in (8, 9):
+            raise ValueError("comp_role_vocab must be 8 or 9")
         if self.eot_mask_version not in (1, 2, 3):
             raise ValueError(f"Unsupported eot_mask_version: {self.eot_mask_version}")
         if self.eot_mask_version in (2, 3) and not self.mask_eot_dead_features:
@@ -250,7 +254,7 @@ class AutoStoneNet(nn.Module):
             self.sem_norm = nn.LayerNorm(e)
             self.card_delta = nn.Embedding(vocab_size, e, padding_idx=0)
             nn.init.zeros_(self.card_delta.weight)
-            self.comp_role_emb = nn.Embedding(8, e, padding_idx=0)
+            self.comp_role_emb = nn.Embedding(config.comp_role_vocab, e, padding_idx=0)
             self.comp_proj = nn.Linear(e, e)
             if semantic is not None:
                 if semantic.shape[1] != c.sem_dim:
@@ -709,6 +713,7 @@ def pad_fields(rows, fields, device):
 
 
 def pack_states(rows, device, privileged=False, config=AutoConfig()):
+    rows = normalize_comp_roles_rows(rows, config)
     batch = pad_fields(rows, state_fields(config, privileged), device)
     batch["dense"] = torch.from_numpy(np.stack([row["dense"] for row in rows])).to(device)
     for field, key in (("tok_ids", "tok_mask"), ("act_info", "act_mask")):
@@ -902,6 +907,22 @@ def mask_eot_dead_features_row(row, tag406_id=0, *, version=1, strip_ids=None, g
     return masked
 
 
+def normalize_comp_roles_row(row, comp_role_vocab=8):
+    """Fold only the new second-half role for legacy models, without mutating the wire row."""
+    # Native slim rows have already been validated against the old 8-role ABI.
+    if comp_role_vocab == 8 and isinstance(row, dict) and (raw := row.get("tok_comp_roles")) is not None:
+        roles = np.asarray(raw)
+        if np.any(roles == 8):
+            return {**row, "tok_comp_roles": np.where(roles == 8, 2, roles)}
+    return row
+
+
+def normalize_comp_roles_rows(rows, config):
+    if not config.max_comp or config.comp_role_vocab != 8:
+        return rows
+    return [normalize_comp_roles_row(row, 8) for row in rows]
+
+
 def encode_state(sample, vocab, actions=True, privileged=False, config=AutoConfig()):
     state = sample["State"]
     deck, deck_counts = encode_counts(state["OwnDeck"], vocab)
@@ -925,7 +946,7 @@ def encode_state(sample, vocab, actions=True, privileged=False, config=AutoConfi
     if privileged and "OppHandIds" in sample and "OppDeckCounts" in sample:
         row["priv_hand"] = [vocab.get(card, 0) for card in sample["OppHandIds"]]
         row["priv_deck"], row["priv_counts"] = encode_counts(sample["OppDeckCounts"], vocab)
-    return row
+    return normalize_comp_roles_row(row, config.comp_role_vocab)
 
 
 def encode_events(events, vocab):
@@ -948,7 +969,10 @@ def _data_files(directory, *patterns):
 
 
 def game_directory_files(path):
-    return (_data_files(path, "games") or _data_files(path, "shard-*") or _data_files(path, "*"))
+    v7_folder = path / "shards" if (path / "shards").is_dir() else path
+    return (_data_files(path, "games") or _data_files(path, "shard-*")
+            or _data_files(v7_folder, "v7_sp_*_s[01]")
+            or [f for f in _data_files(path, "*") if not f.stem.endswith(".partial")])
 
 
 def _data_paths(paths, *, all_files=False):
@@ -979,7 +1003,7 @@ class OfflineGame:
     shard: Shard | None = field(default=None, repr=False, compare=False)
 
 
-def _shard_rows(path, prior_key, *, fair=False, require_eot=False, allow_locked_test_seeds=False):
+def _shard_rows(path, prior_key, *, fair=False, require_eot=False, allow_locked_test_seeds=False, forbid=()):
     """Yield local rank, index entry, and an already parsed JSON row when available."""
     with path.open("rb") as stream:
         if stream.read(4) == b"HPSH":
@@ -988,9 +1012,11 @@ def _shard_rows(path, prior_key, *, fair=False, require_eot=False, allow_locked_
                 raise ValueError(f"Unexpected HPSH record kind in {path}: {shard.root}")
             table = shard.tables[shard.root]
             for i, rank in enumerate(table["NestedRank"]):
+                seed = int(table["Seed"][i])
                 usable = fair or (table["Winner"][i] in (0, 1, 2) and
                                   (not require_eot or table["EotSamples"][i, 1] > 0))
-                entry = OfflineGame(path, i, int(table["Seed"][i]), prior_key, shard) if usable else None
+                entry = (OfflineGame(path, i, seed, prior_key, shard)
+                         if usable and not any(lo <= seed <= hi for lo, hi in forbid) else None)
                 yield int(rank), entry, None
             return
         if path.suffix.lower() == ".bin":
@@ -1006,23 +1032,27 @@ def _shard_rows(path, prior_key, *, fair=False, require_eot=False, allow_locked_
             if require_eot and (not isinstance(row, dict) or "Winner" not in row):
                 continue  # Legacy value-ft directories may also contain metrics logs.
             seed = row.get("seed") if fair and "seed" in row else row.get("Seed")
-            validate_dev_seed_range(seed, 1, allow_locked_test_seeds=allow_locked_test_seeds)
             rank = row.get("NestedRank", row.get("nested_rank", number))
             if type(rank) is not int or rank < 0:
                 raise ValueError(f"Invalid NestedRank {rank!r} in {path}")
+            if type(seed) is int and any(lo <= seed <= hi for lo, hi in forbid):
+                yield rank, None, None
+                number += 1
+                continue
+            validate_dev_seed_range(seed, 1, allow_locked_test_seeds=allow_locked_test_seeds)
             usable = fair or (row["Winner"] in (0, 1, 2) and (not require_eot or row.get("EotSamples")))
             yield rank, OfflineGame(path, offset, seed, prior_key) if usable else None, row
             number += 1
 
 
 def _index_records(shards, *, fair=False, require_eot=False, nested_limit=None, transform=None,
-                   unsplit=False):
+                   unsplit=False, forbid=()):
     # HPSH v1 resets NestedRank to zero at every file. Use canonical path order
     # for nested runs and check explicit JSONL ranks before applying any filters.
     parts = []
     for path in sorted(shards) if nested_limit is not None else shards:
         rows = {}
-        for rank, entry, row in _shard_rows(path, shards[path], fair=fair, require_eot=require_eot):
+        for rank, entry, row in _shard_rows(path, shards[path], fair=fair, require_eot=require_eot, forbid=forbid):
             if rank in rows:
                 raise ValueError(f"Duplicate NestedRank {rank} in {path}")
             if entry is not None and transform is not None:
@@ -1060,15 +1090,16 @@ def index_shard_records(paths, *, fair=False, nested_limit=None):
     return entries
 
 
-def read_games(paths, *, allow_locked_test_seeds=False, nested_limit=None, val_mod=None):
+def read_games(paths, *, allow_locked_test_seeds=False, nested_limit=None, val_mod=None, forbid=()):
     files = _data_paths(paths)
+
     if nested_limit is None:
         for path in files:
-            for _, entry, row in _shard_rows(path, None, allow_locked_test_seeds=allow_locked_test_seeds):
+            for _, entry, row in _shard_rows(path, None, allow_locked_test_seeds=allow_locked_test_seeds, forbid=forbid):
                 if entry is not None:
                     yield row if row is not None else entry.shard.training_record(entry.offset)
         return
-    entries = _index_records(files, nested_limit=nested_limit)
+    entries = _index_records(files, nested_limit=nested_limit, forbid=forbid)
     train = [e for e in entries if val_mod is None or e.seed % val_mod]
     yield from load_indexed_games(_nested_prefix(train, nested_limit))
     if val_mod is not None:
@@ -1486,6 +1517,7 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
     search_visits = np.zeros(soft.shape, dtype=np.int64)
     root_v_logit = np.zeros(len(policy_rows), dtype=np.float32)
     has_search_q = np.zeros(len(policy_rows), dtype=bool)
+    has_root_v = np.zeros(len(policy_rows), dtype=bool)
     for i, probs in enumerate(soft_targets):
         if probs is not None:
             soft[i, :len(probs)] = probs
@@ -1497,6 +1529,7 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
             has_search_q[i] = q is not None and sum(visits) > 0
         if root is not None:
             root_v_logit[i] = root
+            has_root_v[i] = True
     return (batch, pack_history(histories, device), tensor(history_rows, torch.long),
             tensor(cursors, torch.long)), {
         "outcome": tensor(targets), "hp": tensor(hp), "turns": tensor(turns),
@@ -1507,7 +1540,8 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
         "chosen": tensor(chosen, torch.long),
         "soft": tensor(soft), "private_rows": tensor(private_rows, torch.long),
         "search_q": tensor(search_q), "search_visits": tensor(search_visits, torch.long),
-        "root_v_logit": tensor(root_v_logit), "has_search_q": tensor(has_search_q, torch.bool),
+        "root_v_logit": tensor(root_v_logit), "has_root_v": tensor(has_root_v, torch.bool),
+        "has_search_q": tensor(has_search_q, torch.bool),
         "delta_rows": tensor(delta_rows, torch.long), "delta_chosen": tensor(delta_chosen, torch.long),
         "delta6": tensor(np.asarray(delta_targets, dtype=np.float32).reshape(-1, 6)),
     }
@@ -1520,6 +1554,37 @@ def weighted_mean(values, weights):
 def policy_log_probs(logits, mask, temperature=1.0):
     log_probs = (logits / temperature).log_softmax(-1)
     return log_probs.masked_fill(~mask, 0)
+
+
+def search_q_visited_kl(logits, act_mask, search_q, search_visits, tau):
+    visited = act_mask & (search_visits > 0)
+    rows = (visited.sum(dim=1) >= 2) & (~visited | torch.isfinite(search_q)).all(dim=1)
+    logits = logits[rows]
+    if not len(logits):
+        return logits.sum()
+    visited = visited[rows]
+    q = search_q[rows].detach()
+    if q.dtype in (torch.float16, torch.bfloat16):
+        q = q.float()
+    q_prob = q.sigmoid().masked_fill(~visited, -torch.inf)
+    centered = q_prob - q_prob.amax(dim=1, keepdim=True)
+    # Keep maxima at zero even when tau is too small for the tensor dtype.
+    teacher = (centered / tau).masked_fill(centered == 0, 0).masked_fill(~visited, -torch.inf).softmax(dim=1)
+    if logits.dtype in (torch.float16, torch.bfloat16):
+        logits = logits.float()
+    logp = logits.masked_fill(~visited, -torch.inf).log_softmax(dim=1).masked_fill(~visited, 0)
+    return (torch.xlogy(teacher, teacher) - teacher * logp).sum(dim=1).mean()
+
+
+def root_value_distill_loss(value_logit, policy_rows, root_v_logit, has_root_v):
+    valid = has_root_v & torch.isfinite(root_v_logit)
+    logits = value_logit[policy_rows[valid]]
+    if not len(logits):
+        return logits.sum()
+    if logits.dtype in (torch.float16, torch.bfloat16):
+        logits = logits.float()
+    teacher = root_v_logit[valid].detach().to(logits.dtype).sigmoid()
+    return F.binary_cross_entropy_with_logits(logits, teacher)
 
 
 @torch.no_grad()
@@ -1590,6 +1655,7 @@ def validate_bc(model, games, args):
     model.eval()
     sums, counts = defaultdict(float), defaultdict(int)
     labels, scores = [], []
+    sot_labels, sot_scores = [], []
     for group in batches(games, args.batch_games):
         inputs, targets = pack_trajectories(group, args.device, config=model.config)
         with autocast(args):
@@ -1613,10 +1679,16 @@ def validate_bc(model, games, args):
             if kind == 1:
                 labels.extend(targets["outcome"][select].tolist())
                 scores.extend(logits[select].tolist())
+        sot = sot_step_mask(inputs[0]["dense"], targets["kind"])
+        sums["sot_vf"] += vf[sot].sum().item()
+        counts["sot_vf"] += sot.sum().item()
+        sot_labels.extend(targets["outcome"][sot].tolist())
+        sot_scores.extend(logits[sot].tolist())
     if not all(counts[key] for key in ("ce", "eot_vf", "turn0_vf")):
         raise ValueError("Validation requires non-forced decisions, EotSamples, and Turn0Samples")
-    metrics = {f"val_{key}": total / counts[key] for key, total in sums.items()}
+    metrics = {f"val_{key}": total / counts[key] if counts[key] else None for key, total in sums.items()}
     metrics["val_eot_auc"] = binary_auc(labels, scores)
+    metrics["val_sot_auc"] = binary_auc(sot_labels, sot_scores)
     metrics["joint_score"] = metrics["val_ce"] + 1.5 * metrics["val_eot_vf"]
     return metrics
 
@@ -1709,11 +1781,9 @@ class TrainingSteps:
         print(line, flush=True)
 
 
-def train_bc(args):
-    require_training_seeds(args)
-    vocab, semantic = load_semantic(args.embeddings)
-    settings = json.loads(args.config.read_text()) if args.config else {}
-    settings.setdefault("sem_dim", semantic.shape[1])
+def bc_config(args, semantic_width):
+    settings = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+    settings.setdefault("sem_dim", semantic_width)
     if args.omniscient_critic is not None:
         settings["use_omniscient_critic"] = args.omniscient_critic
     eot_mask_version = getattr(args, "eot_mask_version", None)
@@ -1722,25 +1792,101 @@ def train_bc(args):
     if getattr(args, "mask_eot_dead_features", None) or eot_mask_version in (2, 3):
         settings["mask_eot_dead_features"] = True
     config = model_config(settings)
-    model = AutoStoneNet(len(vocab) + 1, config, semantic).to(args.device)
+    if config.sem_dim != semantic_width:
+        raise ValueError("Semantic embedding width must match AutoConfig.sem_dim")
+    return config
+
+
+def card_delta_group(model, *, lr, wd, lr_mult=1., card_wd=None):
+    if lr_mult == 1. and card_wd is None:
+        return None
+    if not math.isfinite(lr_mult) or lr_mult < 0 or (card_wd is not None and
+                                                     (not math.isfinite(card_wd) or card_wd < 0)):
+        raise ValueError("Card delta LR multiplier and weight decay must be finite and nonnegative")
+    param = model.card_delta.weight
+    if not param.requires_grad:
+        return None
+    group = dict(params=[param], weight_decay=wd if card_wd is None else card_wd)
+    if lr is not None:
+        group["lr"] = lr * lr_mult
+    elif lr_mult != 1.:
+        raise ValueError("A base learning rate is required for a card delta LR multiplier")
+    return group
+
+
+def bc_optimizer(model, args):
+    standard, head = [], []
+    delta = card_delta_group(model, lr=args.lr, wd=args.wd,
+                             lr_mult=getattr(args, "card_delta_lr_mult", 1.0),
+                             card_wd=getattr(args, "card_delta_wd", None))
+    for name, param in model.named_parameters():
+        if not param.requires_grad or (delta is not None and name == "card_delta.weight"):
+            continue
+        (head if name.startswith(("value_head.", "card_delta.")) else standard).append(param)
+    groups = [dict(params=standard), dict(params=head, weight_decay=0.05)]
+    if delta is not None:
+        groups.append(delta)
+    optimizer = torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.wd)
+    return optimizer
+
+
+def bc_epoch_scheduler(optimizer, epochs):
+    return torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lambda epoch: 0.1 + 0.45 * (1 + math.cos(math.pi * epoch / epochs)))
+
+
+def sot_step_mask(dense, kind):
+    # EOT and opening rows can also have a zero turn step; only Steps belong here.
+    return (kind == 0) & (torch.round(dense[:, 107] * 10) == 0)
+
+
+def sot_value_loss(vf, dense, kind):
+    selected = sot_step_mask(dense, kind)
+    return vf[selected].sum() / selected.sum().clamp_min(1)
+
+
+def check_bc_init_path(path):
+    if path is None:
+        return
+
+    def forbidden(candidate):
+        normalized = str(candidate).casefold()
+        return any(part in normalized for part in ("r5-3722", "r5_3722", "r2-train"))
+
+    if forbidden(path) or forbidden(Path(path).resolve()):
+        raise ValueError(f"Refusing --init-ckpt with protected path: {path}")
+
+
+def train_bc(args):
+    init_ckpt = getattr(args, "init_ckpt", None)
+    check_bc_init_path(init_ckpt)
+    require_training_seeds(args)
+    if init_ckpt is None:
+        vocab, semantic = load_semantic(args.embeddings)
+        config = bc_config(args, semantic.shape[1])
+        model = AutoStoneNet(len(vocab) + 1, config, semantic).to(args.device)
+    else:
+        model, vocab = load_checkpoint(init_ckpt, device=args.device)
+        config = model.config
+    search_q_kl_weight = getattr(args, "search_q_kl_weight", 0.0)
+    root_v_distill_weight = getattr(args, "root_v_distill_weight", 0.0)
+    search_q_tau = getattr(args, "search_q_tau", 0.033)
     train, val = [], []
-    for game in read_games(args.expert_dirs, nested_limit=args.nested_limit, val_mod=20):
+    for game in read_games(args.expert_dirs, forbid=seed_ranges(FORBID) + seed_ranges(getattr(args, "forbid_seeds", "")),
+                           nested_limit=args.nested_limit, val_mod=20):
         (val if game["Seed"] % 20 == 0 else train).append(game)
     if not train or not val or not any(game.get("EotSamples") for game in train):
         raise ValueError("BC requires training and Seed % 20 == 0 holdout games with EotSamples")
-    set_dense_stats(model, train)
+    if init_ckpt is None:
+        set_dense_stats(model, train)
     offsets = compute_hierarchical_matchup_offsets(train) if args.use_matchup_offset else None
     privileged = model.priv_critic is not None
     train = [encode_trajectory(game, vocab, args, offsets, privileged, config) for game in train]
     val = [encode_trajectory(game, vocab, args, offsets, config=config) for game in val]
-    decay = ("value_head.", "card_delta.")
-    optimizer = torch.optim.AdamW([
-        {"params": [p for name, p in model.named_parameters() if not name.startswith(decay)]},
-        {"params": [p for name, p in model.named_parameters() if name.startswith(decay)], "weight_decay": 0.05},
-    ], lr=args.lr, weight_decay=args.wd)
+    optimizer = bc_optimizer(model, args)
     steps = TrainingSteps(model, vocab, optimizer, args)
     if not steps.limit:
-        lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=0.1 * args.lr)
+        lr_scheduler = bc_epoch_scheduler(optimizer, args.epochs)
     history = []
     best = math.inf
     rng = random.Random(args.seed)
@@ -1754,8 +1900,18 @@ def train_bc(args):
             with autocast(args):
                 output = model.forward_game_trajectory(*inputs, privileged=privileged, return_aux=use_delta)
             loss = output["value_logit"].sum() * 0
-            if len(targets["policy_rows"]):
-                loss = loss + bc_policy(output, inputs[0], targets, args)[2].mean()
+            policy_rows = targets["policy_rows"]
+            if len(policy_rows):
+                logits, _, policy_loss = bc_policy(output, inputs[0], targets, args)
+                loss = loss + policy_loss.mean()
+                if search_q_kl_weight > 0:
+                    searched = targets["has_search_q"]
+                    loss = loss + search_q_kl_weight * search_q_visited_kl(
+                        logits[searched], inputs[0]["act_mask"][policy_rows[searched]],
+                        targets["search_q"][searched], targets["search_visits"][searched], search_q_tau)
+                if root_v_distill_weight > 0:
+                    loss = loss + root_v_distill_weight * root_value_distill_loss(
+                        output["value_logit"], policy_rows, targets["root_v_logit"], targets["has_root_v"])
             if use_delta:
                 delta_loss = delta_aux_loss(output, targets)
                 delta_losses.append(delta_loss.detach().item())
@@ -1763,6 +1919,8 @@ def train_bc(args):
             vf = F.binary_cross_entropy_with_logits(output["value_logit"] + targets["offsets"],
                                                     targets["outcome"], reduction="none")
             loss = loss + weighted_mean(vf + args.aux_weight * auxiliary_loss(output, targets), targets["weights"])
+            if getattr(args, "sot_vf_weight", 0.0) > 0:
+                loss = loss + args.sot_vf_weight * sot_value_loss(vf, inputs[0]["dense"], targets["kind"])
             private = targets["private_rows"]
             if len(private):
                 loss = loss + args.priv_vf_weight * F.binary_cross_entropy_with_logits(
@@ -3924,11 +4082,19 @@ def main():
     bc.add_argument("--expert-dirs", type=Path, nargs="+", required=True)
     bc.add_argument("--embeddings", type=Path, default=DEFAULT_EMBEDDINGS)
     bc.add_argument("--config", type=Path)
+    bc.add_argument("--init-ckpt", type=Path, help="Warm start with the checkpoint's config, vocabulary and dense stats")
     bc.add_argument("--epochs", type=int, default=10)
     bc.add_argument("--lr", type=float, default=3e-4)
     bc.add_argument("--wd", type=float, default=0.02)
+    bc.add_argument("--forbid-seeds", default=FORBID)
+    bc.add_argument("--card-delta-lr-mult", type=float, default=1.0)
+    bc.add_argument("--card-delta-wd", type=float)
+    bc.add_argument("--sot-vf-weight", type=float, default=0.0)
     bc.add_argument("--use-matchup-offset", action="store_true", help="train win logits relative to a matchup prior")
     bc.add_argument("--soft-kl-weight", type=float, default=0.5)
+    bc.add_argument("--search-q-kl-weight", type=float, default=0.0)
+    bc.add_argument("--search-q-tau", type=float, default=0.033)
+    bc.add_argument("--root-v-distill-weight", type=float, default=0.0)
     bc.add_argument("--label-smoothing", type=float, default=0.02)
     bc.add_argument("--delta-aux-weight", type=float, default=0.25)
 
@@ -4118,6 +4284,18 @@ def main():
             parser.error("Invalid BC epochs, KL weight, or label smoothing")
         if not math.isfinite(args.delta_aux_weight) or args.delta_aux_weight < 0:
             parser.error("--delta-aux-weight must be finite and nonnegative")
+        try:
+            seed_ranges(args.forbid_seeds)
+            check_bc_init_path(args.init_ckpt)
+        except ValueError as exc:
+            parser.error(str(exc))
+        for name in ("card_delta_lr_mult", "card_delta_wd", "sot_vf_weight", "search_q_kl_weight",
+                     "root_v_distill_weight"):
+            value = getattr(args, name)
+            if value is not None and (not math.isfinite(value) or value < 0):
+                parser.error(f"--{name.replace('_', '-')} must be finite and nonnegative")
+        if not math.isfinite(args.search_q_tau) or args.search_q_tau <= 0:
+            parser.error("--search-q-tau must be finite and positive")
     elif args.mode == "delta-ft":
         if min(args.epochs, args.batch_groups) < 1:
             parser.error("--epochs and --batch-groups must be positive")

@@ -58,15 +58,22 @@ def _supported_config(cfg):
 
 def decode_slim(payload, offset, count, policy, cfg, vocab_size, slot_count=256):
     """Decode a snapshot into immutable row spans. Older builds use FrameReader."""
-    if not hasattr(_native, "decode_slim") or not _supported_config(cfg):
+    if (not hasattr(_native, "decode_slim") or not _supported_config(cfg)
+            or getattr(cfg, "comp_role_vocab", 8) != 8):
         return NotImplemented
-    return _native.decode_slim(payload, offset, count, policy, cfg.dense_dim, cfg.tok_attr_dim,
-                               cfg.max_comp, vocab_size, slot_count)
+    try:
+        return _native.decode_slim(payload, offset, count, policy, cfg.dense_dim, cfg.tok_attr_dim,
+                                   cfg.max_comp, vocab_size, slot_count)
+    except ValueError as exc:
+        # The Python reader folds role 8 before validating, but still rejects larger indices.
+        if str(exc) != "Invalid token component role":
+            raise
+        return NotImplemented
 
 
 def try_validate(rows, cfg, vocab_size, policy, slot_count=256):
     """Return True after validating raw wire rows, or NotImplemented for fallback."""
-    if _native is None or not _supported_config(cfg):
+    if _native is None or not _supported_config(cfg) or getattr(cfg, "comp_role_vocab", 8) != 8:
         return NotImplemented
     try:
         dense, attrs, comp, event_types = cfg.dense_dim, cfg.tok_attr_dim, cfg.max_comp, cfg.ev_type_vocab

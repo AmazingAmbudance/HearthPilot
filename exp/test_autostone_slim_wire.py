@@ -148,7 +148,7 @@ def test_slim_bounds_before_prediction(slim_handler, use_native):
         dict(dense=struct.pack("<f", np.nan) + bytes(127 * 4)),
         dict(deck=struct.pack("<iif", 1, -1, 1)), dict(played=struct.pack("<iif", 1, 1, np.inf)),
         dict(tokens=struct.pack("<iiBB", 1, 0, 9, 0)), dict(components=struct.pack("<i", 7) + bytes(20)),
-        dict(attrs=struct.pack("<f", -np.inf) + bytes(43 * 4)), dict(roles=bytes([8]) + bytes(5)),
+        dict(attrs=struct.pack("<f", -np.inf) + bytes(43 * 4)), dict(roles=bytes([9]) + bytes(5)),
         dict(actions=struct.pack("<i5h2i", 1, 12, -1, 0, 0, 0, 1, 0)),
         dict(actions=struct.pack("<i5h2i", 1, 0, 2, -1, 0, 0, 1, 0)),
         dict(actions=struct.pack("<i5h2i", 1, 0, 1, -1, 0, 0, 7, 0)),

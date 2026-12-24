@@ -133,7 +133,7 @@ class TensorBatch:
             columns[name] = target
         return cls(columns, lengths, np.concatenate([batch.dense_meta for batch in batches]))
 
-    def validate(self, vocab_size):
+    def validate(self, vocab_size, comp_role_vocab=8):
         columns = self.columns
         for name, array in columns.items():
             if array.dtype.kind == "f":
@@ -146,7 +146,7 @@ class TensorBatch:
                     raise ValueError("Card ID outside the checkpoint vocabulary")
         if columns["tok_zone"].max(initial=0) >= 9:
             raise ValueError("Invalid entity zone")
-        if "tok_comp_roles" in columns and columns["tok_comp_roles"].max(initial=0) >= 8:
+        if "tok_comp_roles" in columns and columns["tok_comp_roles"].max(initial=0) >= comp_role_vocab:
             raise ValueError("Invalid token component role")
         for i, name in enumerate(("deck", "played", "tok", "act")):
             if i < 2:
@@ -199,7 +199,12 @@ def decode_tensor(payload, cfg, vocab_size, config_id, *, expected=None, staging
     if (max(deck, played), tokens, actions) != (c, t, a) or ((flags != 1) & (flags != 3)).any():
         raise ValueError("Invalid tensor lengths or masking flags")
     batch = TensorBatch(columns, lengths, flags)
-    batch.validate(vocab_size)
+    role_vocab = getattr(cfg, "comp_role_vocab", 8)
+    batch.validate(vocab_size, 9)
+    if role_vocab == 8 and "tok_comp_roles" in columns:
+        roles = columns["tok_comp_roles"]
+        if roles.max(initial=0) == 8:
+            columns["tok_comp_roles"] = np.where(roles == 8, 2, roles).astype(roles.dtype, copy=False)
     if stage is not None:
         # Older callers supply a packing callback. A frame can now have
         # several tiles, so retain the complete snapshot for fallback.
