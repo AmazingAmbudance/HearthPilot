@@ -57,6 +57,7 @@ internal static class Experiment
         if (args.FirstOrDefault() == "autostone-duel")
             return TurnValueExperiment.AutoStoneDuel(args[1..]);
         if (args.FirstOrDefault() == "autostone-cf-eval") return TurnValueExperiment.AutoStoneCfEval(args[1..]);
+        if (args.FirstOrDefault() == "autostone-multiworld-train") return TurnValueExperiment.AutoStoneMultiWorldTrain(args[1..]);
         if (args.FirstOrDefault() == "autostone-hp-probe-mine")
             return TurnValueExperiment.AutoStoneHpProbeMine(args[1..]);
         if (args.FirstOrDefault() == "autostone-candidate-dump")

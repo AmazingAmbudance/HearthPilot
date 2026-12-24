@@ -221,7 +221,8 @@ internal static partial class TurnValueExperiment
             {
                 string role = roles[i] switch
                 {
-                    CompModular => "Modular", CompAssembleHalf => "AssembleHalf", CompOldGodAbility => "OldGodAbility",
+                    CompModular => "Modular", CompAssembleFirstHalf => "AssembleFirstHalf",
+                    CompAssembleSecondHalf => "AssembleSecondHalf", CompOldGodAbility => "OldGodAbility",
                     CompStoredSpell when isOwn => "StoredSpell", CompHeldMinion when isOwn || onBoard => "HeldMinion", _ => null
                 };
                 if (role != null) AddComponent(role, ids[i]);

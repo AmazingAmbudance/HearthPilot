@@ -582,8 +582,60 @@ internal static partial class TurnValueExperiment
         AutoStoneSeatPolicy.VerifyReplyBeam(game, trace);
         AutoStoneSeatPolicy.VerifyV63SwapParts(game, trace, game.CurrentPlayer.PlayerId == 1 ? deck1 : deck2, run.Brain);
         AutoStoneSeatPolicy.VerifyTruncatedCrn(game, deck1, deck2, run.Brain);
-        Console.WriteLine("{\"strict_plan_key\":true,\"cache_indexing\":true,\"q_agg_verify\":true,\"q_norm_verify\":true,\"reply_beam_verify\":true,\"reply_gate_verify\":true,\"v63_swap_parts_verify\":true,\"neural_h_verify\":true,\"trunc_crn_verify\":true}");
+        AutoStoneSeatPolicy.VerifyEvReplyCrn(game, deck1, deck2, run.Brain);
+        VerifyIsolatedOpponentSearch();
+        Console.WriteLine("{\"strict_plan_key\":true,\"cache_indexing\":true,\"q_agg_verify\":true,\"q_norm_verify\":true,\"reply_beam_verify\":true,\"reply_gate_verify\":true,\"v63_swap_parts_verify\":true,\"neural_h_verify\":true,\"trunc_crn_verify\":true,\"ev_reply_crn_verify\":true,\"ev_reply_own_sot_verify\":true,\"isolated_opponent_verify\":true}");
         return 0;
+    }
+
+    private static void VerifyIsolatedOpponentSearch()
+    {
+        var defaults = V7Options(["rollout_k=8", "ev_rerank_top=6", "ev_rerank_rollout=1", "reply_mode=none"]);
+        var expected = AutoSearch(defaults);
+        foreach (string mode in new[] { "ev_reply_own_sot", "ev_reply_crn" })
+        {
+            var args = new Dictionary<string, string>(defaults, defaults.Comparer)
+            {
+                ["reply_mode"] = mode, ["trunc_plies"] = "2", ["trunc_worlds"] = "5",
+                ["trunc_margin"] = "0.4", ["reply_top"] = "2", ["reply_w"] = "3", ["reply_blend"] = "0.5",
+                ["ev_max_per_root"] = "2", ["ev_keep_policy_top"] = "1", ["end_turn_completion"] = "1",
+                ["mull_draws"] = "23"
+            };
+            var own = AutoSearch(args);
+            if (ResolveOpponentSearch(args, own, self: false) != expected ||
+                ResolveOpponentSearch(args, own, self: true) != own ||
+                ResolveOpponentMullDraws(args, self: false, 23, 4) != 4)
+                throw new InvalidOperationException($"Learner settings leaked into the default opponent for {mode}.");
+            args["opp_ev_worlds"] = "7";
+            args["opp_ev_max_per_root"] = "1";
+            args["opp_ev_keep_policy_top"] = "1";
+            args["opp_end_turn_completion"] = "1";
+            args["opp_mull_draws"] = "3";
+            var opponent = ResolveOpponentSearch(args, own, self: false);
+            var config = AutoRolloutOpponentConfig(opponent, 15, full: true);
+            if (opponent != (expected with { EvWorlds = 7, EvMaxPerRoot = 1, EvKeepPolicyTop = true, EndTurnCompletion = true }) ||
+                ResolveOpponentMullDraws(args, self: false, 23, 4) != 3 ||
+                ResolveOpponentMullDraws(args, self: true, 23, 4) != 23 ||
+                config["ReplyMode"]?.GetValue<string>() != "none" || config["EvWorlds"]?.GetValue<int>() != 7 ||
+                config["EvMaxPerRoot"]?.GetValue<int>() != 1 ||
+                config["EndTurnCompletion"]?.GetValue<bool>() != true || config["LethalMs"]?.GetValue<int>() != 15)
+                throw new InvalidOperationException($"Explicit opponent overrides or their report were not exact for {mode}.");
+
+            args["opp_reply_mode"] = "ev_reply_crn";
+            args["opp_trunc_worlds"] = "3";
+            if (ResolveOpponentSearch(args, own, self: false) is not
+                { ReplyMode: "ev_reply_crn", TruncPlies: 1, TruncWorlds: 3, ReplyBlend: 1 })
+                throw new InvalidOperationException("The opponent's one-ply CRN inherited learner reply settings.");
+            args["opp_reply_mode"] = mode;
+            args["opp_trunc_plies"] = "2";
+            try { _ = ResolveOpponentSearch(args, own, self: false); }
+            catch (ArgumentException) { continue; }
+            throw new InvalidOperationException($"The opponent accepted learner-only {mode} with trunc_plies=2.");
+        }
+        var legacy = V7Options(["rollout_k=4", "ev_rerank_top=2", "reply_mode=ev_reply_crn", "trunc_plies=1", "reply_w=3"]);
+        var legacySearch = AutoSearch(legacy);
+        if (ResolveOpponentSearch(legacy, legacySearch, self: false) != legacySearch)
+            throw new InvalidOperationException("One-ply CRN no longer inherits its legacy reply settings.");
     }
 
     private static void VerifyReplyGate()
@@ -719,7 +771,10 @@ internal static partial class TurnValueExperiment
             {
                 ["reply_mode"] = "v63_minimax", ["reply_w"] = "6", ["reply_nodes"] = "120"
             });
-            var context = AutoV63Context.Create(search, brain);
+            // The public checkout does not ship the trained v63 checkpoint.
+            bool hasWeights = AutoModelPaths(search.V63UniStone).Split('|').All(File.Exists);
+            var context = hasWeights ? AutoV63Context.Create(search, brain) :
+                new AutoV63Context(search, brain, UniStoneEnsemble.ForPlanVerification());
             AutoStoneSeatPolicy Policy(AutoSearchOptions options) =>
                 new(null, 1, seat, primary, 0, 0, options, trace, 0, 1, context);
 
@@ -930,7 +985,7 @@ internal static partial class TurnValueExperiment
         private bool CanRunReply(Game game, PlayerTask[] legal, float? rootValue)
         {
             if (search.ReplyMode == "none" || search.ReplyTop <= 0 ||
-                (search.ReplyMode == "trunc_crn" ? search.TruncWorlds : search.ReplyWorlds) <= 0) return false;
+                (search.ReplyMode == "trunc_crn" || search.UseBatchedEvReply ? search.TruncWorlds : search.ReplyWorlds) <= 0) return false;
             if (search.ReplyGate == "always") return true;
 
             var own = Seat(game, actor);
@@ -1267,6 +1322,7 @@ internal static partial class TurnValueExperiment
             bool neuralReplyTeacher = logSiblings && search.SiblingTeacher is ("neural_reply" or "all_neural_reply");
             bool neuralDeltaReply = search.ReplyMode == "neural_delta";
             bool truncCrnReply = search.ReplyMode == "trunc_crn";
+            bool batchedEvReply = search.UseBatchedEvReply;
             var v63Turn = (!neuralEot || staticTeacher || deepTeacher || minimaxTeacher) && root?.CanExpand == true
                 ? CreateV63Turn(game, root, deepTeacher || minimaxTeacher) : null;
             float effectiveRootValue = neuralEot || v63Turn == null ? rootValue : ScoreV63StaticLeaf(root, beforeEnd: root, v63Turn);
@@ -1275,6 +1331,7 @@ internal static partial class TurnValueExperiment
             Dictionary<int, double> replyAdjustedScores = null;
             Dictionary<int, double> evAdjustedScores = null;
             double? chosenEv = null;
+            bool blendedReply = false;
             var collected = collect == null ? null : new Dictionary<string, SearchLane>(StringComparer.Ordinal);
             var siblingLanes = logSiblings ? new Dictionary<string, (SearchLane Lane, double Score)>(StringComparer.Ordinal) : null;
             var bestLanes = new SearchLane[legal.Length];
@@ -1312,7 +1369,7 @@ internal static partial class TurnValueExperiment
             int phases = Math.Max(1, (int)Math.Ceiling(Math.Log2(active.Length)));
             var eotCache = new Dictionary<AutoEndpointKey, (float Score, float? VLogit, AutoClockEstimate? Clock)>();
             bool runReply = CanRunReply(game, legal, rootValue);
-            bool rerankEv = requiredRoot < 0 && !runReply && EvRerankRequested(gumbelScale, recordPolicy);
+            bool rerankEv = requiredRoot < 0 && (!runReply || batchedEvReply) && EvRerankRequested(gumbelScale, recordPolicy);
             var evCompleted = rerankEv ? new List<SearchLane>() : null;
             bool v63Reply = search.ReplyMode == "v63_minimax";
             var replyRoot = neuralReplyTeacher || (runReply && !v63Reply)
@@ -1524,17 +1581,17 @@ internal static partial class TurnValueExperiment
             int[] scored = Enumerable.Range(0, legal.Length).Where(qStats.IsScored).ToArray();
             if (scored.Length == 0) return Finish(-1);
             int chosen;
-            if (runReply)
+            if (runReply && !(batchedEvReply && rerankEv))
             {
                 var ranked = RankByQ(scored);
                 if (!neuralDeltaReply && scored.Any(i => qStats.AggScore(i) >= 1e5))
                     chosen = ranked.First();
-                else if ((v63Reply || truncCrnReply) && Math.Min(scored.Length, search.ReplyTop) == 1)
+                else if ((v63Reply || truncCrnReply || batchedEvReply) && Math.Min(scored.Length, search.ReplyTop) == 1)
                     chosen = ranked.First();
                 else
                 {
                     var top = ranked.Take(search.ReplyTop).ToArray();
-                    if (truncCrnReply && search.TruncMargin > 0 && top.Length >= 2 &&
+                    if ((truncCrnReply || batchedEvReply) && search.TruncMargin > 0 && top.Length >= 2 &&
                         qStats.AggProb(top[0]) - qStats.AggProb(top[1]) > search.TruncMargin)
                         chosen = top[0];
                     else
@@ -1551,6 +1608,9 @@ internal static partial class TurnValueExperiment
                                 search.ReplyNodes, search.ReplyWorlds, search.ReplyBlend, search.ReplyBeta).FinalScores
                             : truncCrnReply
                             ? EvaluateTruncatedCrnReplies(endpoints, top.Select(qStats.AggProb).ToArray(), turnSeed, game.Turn)
+                            : batchedEvReply
+                            ? EvaluateBatchedEvReplyCrn(endpoints, top.Select(qStats.AggProb).ToArray(), turnSeed, game.Turn)
+                                .Select(ProbToLogit).ToArray()
                             : v63Reply
                             ? EvaluateV63MinimaxReplies(game, root, endpoints, top.Select(qStats.AggProb).ToArray(), turnSeed, v63Turn)
                             : beam
@@ -1590,9 +1650,15 @@ internal static partial class TurnValueExperiment
                 chosen = rescueLane.RootIndex;
                 bestLanes[chosen] = rescueLane;
             }
-            if (search.EndTurnCompletion && chosen >= 0 && bestLanes[chosen] is { } winnerLane)
+            if (search.EndTurnCompletion && !blendedReply && !(runReply && batchedEvReply && !rerankEv) &&
+                chosen >= 0 && bestLanes[chosen] is { } winnerLane)
             {
-                var completed = CompleteEndTurn(winnerLane, chosen);
+                (SearchLane Lane, int RootIndex)? completed = null;
+                try { completed = CompleteEndTurn(winnerLane, chosen); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    // Optional completion must not discard the valid search winner.
+                }
                 if (completed != null)
                 {
                     chosen = completed.Value.RootIndex;
@@ -1899,10 +1965,23 @@ internal static partial class TurnValueExperiment
             {
                 var groups = evCompleted.GroupBy(PathKey, StringComparer.Ordinal)
                     .ToDictionary(group => group.Key, group => Finalist(group), StringComparer.Ordinal);
-                var finalists = groups.Values.OrderByDescending(line => line.Probabilities.Values.Average())
+                var ordered = groups.Values.OrderByDescending(line => line.Probabilities.Values.Average())
                     .ThenByDescending(line => qStats.AggScore(line.Representative.RootIndex))
-                    .ThenByDescending(line => rootLogits[line.Representative.RootIndex])
-                    .Take(search.EvRerankTop).ToList();
+                    .ThenByDescending(line => rootLogits[line.Representative.RootIndex]).ToList();
+                var finalists = new List<EvFinalist>();
+                int policyRoot = search.EvKeepPolicyTop ? Array.IndexOf(rootLogits, rootLogits.Max()) : -1;
+                var policyLine = ordered.FirstOrDefault(line => line.Representative.RootIndex == policyRoot);
+                if (policyLine != null) finalists.Add(policyLine);
+                var counts = new int[legal.Length];
+                if (policyLine != null) counts[policyRoot]++;
+                foreach (var line in ordered)
+                {
+                    if (finalists.Count == search.EvRerankTop) break;
+                    int r = line.Representative.RootIndex;
+                    if (line == policyLine || search.EvMaxPerRoot > 0 && counts[r] >= search.EvMaxPerRoot) continue;
+                    finalists.Add(line);
+                    counts[r]++;
+                }
                 // A synthetic winning line can be absent from the original rollouts.
                 var baselineLine = groups.GetValueOrDefault(PathKey(baseline)) ?? Finalist([baseline]);
                 if (!finalists.Contains(baselineLine)) finalists.Add(baselineLine);
@@ -1967,6 +2046,36 @@ internal static partial class TurnValueExperiment
                 double maxRootLogit = rootActiveSnapshot != null || search.EvPriorLambda > 0 || TrackLastRerank
                     ? rootLogits.Max() : 0;
 
+                if (!noisy && runReply && batchedEvReply && !bestProbByRoot.Values.Any(prob => prob >= 1 - 1e-9))
+                {
+                    var topRoots = RankEvRoots(combined: true).Take(search.ReplyTop).ToArray();
+                    if (topRoots.Length >= 2 && (search.TruncMargin <= 0 ||
+                        bestProbByRoot[topRoots[0]] - bestProbByRoot[topRoots[1]] <= search.TruncMargin))
+                    {
+                        var endpoints = topRoots.Select(r =>
+                        {
+                            var lane = bestLaneByRoot[r];
+                            return new AutoEndpoint(lane.State, lane.Log, r, lane.BeforeEnd, lane.ReplyLog);
+                        }).ToArray();
+                        var blendedProbs = EvaluateBatchedEvReplyCrn(endpoints, topRoots.Select(r => bestProbByRoot[r]).ToArray(),
+                            turnSeed, game.Turn);
+                        for (int i = 0; i < topRoots.Length; i++)
+                        {
+                            int r = topRoots[i];
+                            bestProbByRoot[r] = blendedProbs[i];
+                            evAdjustedScores[r] = ProbToLogit(Math.Clamp(blendedProbs[i], 1e-6, 1 - 1e-6));
+                        }
+                        // Only the selected representative of each root was rolled out.
+                        for (int i = 0; i < evaluated.Length; i++)
+                        {
+                            var lane = evaluated[i].Lane;
+                            if (ReferenceEquals(lane, bestLaneByRoot[lane.RootIndex]))
+                                evaluated[i].Probability = bestProbByRoot[lane.RootIndex];
+                        }
+                        blendedReply = true;
+                    }
+                }
+
                 int winRoot;
                 if (noisy)
                 {
@@ -1991,6 +2100,12 @@ internal static partial class TurnValueExperiment
                     chosenEv = bestProbByRoot[winRoot];
                     bestLanes[winRoot] = bestLaneByRoot[winRoot];
                 }
+                else if (blendedReply)
+                {
+                    winRoot = RankEvRoots(combined: true).First();
+                    chosenEv = bestProbByRoot[winRoot];
+                    bestLanes[winRoot] = bestLaneByRoot[winRoot];
+                }
                 else
                 {
                     var ranked = search.EvPriorLambda > 0
@@ -2007,7 +2122,10 @@ internal static partial class TurnValueExperiment
                 if (rootActiveSnapshot != null || TrackLastRerank)
                 {
                     int policyTopIdx = Array.IndexOf(rootLogits, (float)maxRootLogit);
-                    var evTop = evaluated.OrderByDescending(line => line.Probability)
+                    int blendedEvTop = blendedReply ? RankEvRoots(combined: false).First() : -1;
+                    var evTop = blendedReply
+                        ? (Lane: bestLaneByRoot[blendedEvTop], Probability: bestProbByRoot[blendedEvTop])
+                        : evaluated.OrderByDescending(line => line.Probability)
                         .ThenByDescending(line => qStats.AggScore(line.Lane.RootIndex))
                         .ThenByDescending(line => rootLogits[line.Lane.RootIndex]).First();
                     int evTopIdx = evTop.Lane.RootIndex;
@@ -2074,6 +2192,12 @@ internal static partial class TurnValueExperiment
                 double PriorGap(int r) => Math.Clamp(PolicyGap(r), -5.0, 0.0);
                 double CombinedScore(double prob, int r) =>
                     search.EvPriorLambda > 0 ? prob + search.EvPriorLambda * PriorGap(r) : prob;
+
+                IOrderedEnumerable<int> RankEvRoots(bool combined) => bestProbByRoot.Keys
+                    .OrderByDescending(r => combined ? CombinedScore(bestProbByRoot[r], r) : bestProbByRoot[r])
+                    .ThenByDescending(r => bestProbByRoot[r])
+                    .ThenByDescending(r => qStats.AggScore(r))
+                    .ThenByDescending(r => rootLogits[r]);
 
                 double ExpectedProbability(EvFinalist line)
                 {
@@ -2246,7 +2370,7 @@ internal static partial class TurnValueExperiment
                         lane.ReplyLog = lane.ReplyLog?.Clone();
                     }
                     var actionEvent = lane.Log.Before(gameBefore, task);
-                    replyEvent = pass && !truncCrnReply ? null : lane.ReplyLog?.Before(gameBefore, task);
+                    replyEvent = pass && !truncCrnReply && !batchedEvReply ? null : lane.ReplyLog?.Before(gameBefore, task);
                     bool legalHere = ReferenceEquals(task.Game, gameBefore);
                     // A consumable action can mutate the game shared by the checkpoint.
                     if (cachePlan && consume && lane.Keys.Count != 0) lane.Keys[^1].Key(actor);
@@ -2337,7 +2461,7 @@ internal static partial class TurnValueExperiment
                         : world2max ? worldCount == 1 : effectiveQAgg == "max" || step == 0;
                     if (lane.OriginalLane != null)
                     {
-                        if (lane.ReplyLog != null && (!pass || truncCrnReply)) lane.ReplyLog.After(gameAfter, replyEvent);
+                        if (lane.ReplyLog != null && (!pass || truncCrnReply || batchedEvReply)) lane.ReplyLog.After(gameAfter, replyEvent);
                         lane.VerifiedSiblingWin = verified;
                         completed.Add(lane);
                         return false;
@@ -2346,7 +2470,7 @@ internal static partial class TurnValueExperiment
                     Record(lane, 1_000_000);
                     return false;
                 }
-                if (!reused && lane.ReplyLog != null && (!pass || truncCrnReply)) lane.ReplyLog.After(gameAfter, replyEvent);
+                if (!reused && lane.ReplyLog != null && (!pass || truncCrnReply || batchedEvReply)) lane.ReplyLog.After(gameAfter, replyEvent);
                 if (pass || next.IsTerminal || next.CurrentPlayerId != actor) completed.Add(lane);
                 else nextRunning.Add(lane);
                 return false;

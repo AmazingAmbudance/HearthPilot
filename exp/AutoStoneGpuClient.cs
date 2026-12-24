@@ -839,7 +839,8 @@ internal static partial class TurnValueExperiment
                     for (int k = 0; k < Math.Min(AutoMaxComp, t.CompRoles.Length); k++)
                     {
                         int role = t.CompRoles[k];
-                        if ((uint)role >= 8) throw new InvalidDataException("Invalid AutoStone component role.");
+                        if ((uint)role > CompAssembleSecondHalf)
+                            throw new InvalidDataException("Invalid AutoStone component role.");
                         roles[j * AutoMaxComp + k] = (byte)role;
                     }
             }
