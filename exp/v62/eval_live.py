@@ -15,6 +15,7 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+from threading import Lock
 import time
 import uuid
 
@@ -82,10 +83,11 @@ def resolve_device(spec="auto"):
 
 
 @contextmanager
-def server(a, index):
+def server(a, index, role=None):
     device = resolve_device(getattr(a, "device", "auto"))
-    cmd = [PYTHON, EXP / "v62/gpu_server.py", "--port", "0", "--device", device,
-           "--v62-ckpt0", a.ckpt]
+    cmd = [PYTHON, EXP / "v62/gpu_server.py", "--port", "0", "--device", device]
+    if role != "opponent":
+        cmd.extend(["--v62-ckpt0", a.ckpt])
     if getattr(a, "server_max_batch", 0) > 0:
         cmd.extend(["--max-batch", str(a.server_max_batch)])
     if getattr(a, "server_coalesce_ms", -1.0) >= 0:
@@ -93,20 +95,28 @@ def server(a, index):
     if device == "cuda":
         cmd.append("--bf16")
     if a.command == "eval-v6":
-        if getattr(a, "value_ckpt", None):
+        if getattr(a, "value_ckpt", None) and role != "opponent":
             cmd.extend(["--v62-value-ckpt0", a.value_ckpt])
-        if getattr(a, "use_q_head", False):
+        if getattr(a, "use_q_head", False) and role != "opponent":
             cmd.append("--use-q-head0")
         if not getattr(a, "v62_eot_mask", True):
             cmd.append("--no-v62-eot-mask")
+        if getattr(a, "v62_eot_only_value", False):
+            cmd.append("--v62-eot-only-value")
+        for slot in range(2):
+            mode = getattr(a, f"v62_eot_mask_mode{slot}", None)
+            if mode is not None:
+                cmd.extend([f"--v62-eot-mask-mode{slot}", mode])
         scale = getattr(a, "policy_logit_scale", 0.0)
-        if a.mode == "search" or scale > 0:
+        if role != "opponent" and (a.mode == "search" or scale > 0):
             cmd.extend(["--policy-logit-scale0", str(scale)])
-        if getattr(a, "opp_is_v62", False):
+        if role != "learner" and getattr(a, "opp_is_v62", False):
             cmd.extend(["--v62-ckpt1", a.opp_ckpt])
+            if getattr(a, "opp_value_ckpt", None):
+                cmd.extend(["--v62-value-ckpt1", a.opp_value_ckpt])
             if a.opp_mode == "search" or scale > 0:
                 cmd.extend(["--policy-logit-scale1", str(scale)])
-        else:
+        elif role != "learner":
             cmd.extend(["--legacy-ckpt1", a.opp_ckpt])
     log = a.out_dir / f"gpu{index}.log"
     port = None
@@ -403,6 +413,16 @@ def report(result):
              f"错误 {s['errors']}，耗时 {s['wall_s']:.1f} 秒，{s['games_per_hr']:.1f} 局/小时。"]
     if result.get("value_ckpt"):
         lines.append(f"我方价值模型：{result['value_ckpt']}")
+    if result.get("opp_value_ckpt"):
+        lines.append(f"对手价值模型：{result['opp_value_ckpt']}")
+    if result.get("v62_eot_only_value"):
+        lines.append("v62_eot_only_value=True")
+    if not result.get("v62_eot_mask", True):
+        lines.append("v62_eot_mask=False")
+    for slot in range(2):
+        key = f"v62_eot_mask_mode{slot}"
+        if result.get(key) is not None:
+            lines.append(f"{key}={result[key]}")
     if result.get("mode") == "search":
         lines.extend(f"{k}={result[k]}" for k in ("ev_prior_lambda", "prior_temp") if result.get(k) is not None)
     if result.get("cross_decks"):
@@ -454,16 +474,26 @@ def evaluate(a):
     defaults = dict(zero_search=False, mode="pure", exact_lethal=False, opp_ckpt=str(LEGACY), opp_mode="search", decks="standard",
                     decks_file=DEFAULT_DECKS_FILE, primary_decks=DEFAULT_PRIMARY_DECKS, engine_dll=None,
                     use_q_head=False, cross_decks=False, opp_is_v62=False,
-                    value_ckpt=None, value_ckpt_sha256=None, ev_prior_lambda=None, prior_temp=None)
+                    value_ckpt=None, value_ckpt_sha256=None, ev_prior_lambda=None, prior_temp=None,
+                    opp_value_ckpt=None, opp_value_ckpt_sha256=None,
+                    v62_eot_mask=True, v62_eot_only_value=False,
+                    v62_eot_mask_mode0=None, v62_eot_mask_mode1=None)
     value_ckpt = getattr(a, "value_ckpt", None)
+    opp_value_ckpt = getattr(a, "opp_value_ckpt", None)
     overrides = search_overrides(a)
     matchup = dict(zero_search=a.zero_search, mode=a.mode, exact_lethal=exact_lethal, opp_ckpt=str(a.opp_ckpt), opp_mode=a.opp_mode, decks=a.decks,
                    decks_file=a.decks_file, primary_decks=a.primary_decks,
                    cross_decks=cross_decks, opp_is_v62=opp_is_v62,
                    value_ckpt=str(value_ckpt) if value_ckpt else None,
                    value_ckpt_sha256=hashlib.sha256(value_ckpt.read_bytes()).hexdigest() if value_ckpt else None,
+                   opp_value_ckpt=str(opp_value_ckpt) if opp_value_ckpt else None,
+                   opp_value_ckpt_sha256=hashlib.sha256(opp_value_ckpt.read_bytes()).hexdigest() if opp_value_ckpt else None,
                    ev_prior_lambda=overrides.get("ev_prior_lambda"), prior_temp=overrides.get("prior_temp"),
-                   engine_dll=str(a.engine_dll) if custom_engine else None, use_q_head=use_q_head)
+                   engine_dll=str(a.engine_dll) if custom_engine else None, use_q_head=use_q_head,
+                   v62_eot_mask=getattr(a, "v62_eot_mask", True),
+                   v62_eot_only_value=getattr(a, "v62_eot_only_value", False),
+                   v62_eot_mask_mode0=getattr(a, "v62_eot_mask_mode0", None),
+                   v62_eot_mask_mode1=getattr(a, "v62_eot_mask_mode1", None))
     folder = a.out_dir / "shards"
     folder.mkdir(exist_ok=True)
     digest = hashlib.sha256(a.ckpt.read_bytes()).hexdigest()
@@ -508,9 +538,39 @@ def evaluate(a):
             pending.append(job)
     if pending:
         with ExitStack() as stack:
-            ports = [stack.enter_context(server(a, i)) for i in range(a.local_servers)]
+            if getattr(a, "split_model_servers", None):
+                learners, opponents = a.split_model_servers
+                lports = [stack.enter_context(server(a, f"learner{i}", "learner")) for i in range(learners)]
+                oports = [stack.enter_context(server(a, f"opponent{i}", "opponent")) for i in range(opponents)]
+                active = {port: 0 for port in lports + oports}
+                lock = Lock()
+                sequence = 0
+
+                def run_split(job):
+                    nonlocal sequence
+                    count = job[1]
+                    with lock:
+                        # Rotate ties so each process sees both deck-swap directions.
+                        offset = sequence + sequence // 2
+                        sequence += 1
+                        chosen = tuple(min(ports, key=lambda port: (active[port],
+                                            (ports.index(port)-offset) % len(ports)))
+                                       for ports in (lports, oports))
+                        for port in chosen:
+                            active[port] += count
+                    try:
+                        return shard(job, chosen)
+                    finally:
+                        with lock:
+                            for port in chosen:
+                                active[port] -= count
+            else:
+                ports = [stack.enter_context(server(a, i)) for i in range(a.local_servers)]
             with ThreadPoolExecutor(max_workers=a.local_slots) as pool:
-                futures = [pool.submit(shard, job, ports[i % len(ports)]) for i, job in enumerate(pending)]
+                if getattr(a, "split_model_servers", None):
+                    futures = [pool.submit(run_split, job) for job in pending]
+                else:
+                    futures = [pool.submit(shard, job, ports[i % len(ports)]) for i, job in enumerate(pending)]
                 done.extend(f.result() for f in futures)
     games = {k: r for rows, _ in done for k, r in rows.items()}
     total_errors = sum(int(m["rollout_summary"].get("errors", 0)) for _, m in done)
@@ -548,6 +608,16 @@ def positive(value):
     return n
 
 
+def split_servers(value):
+    try:
+        a, b = map(int, value.split(":"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected LEARNERS:OPPONENTS") from exc
+    if a < 1 or b < 1:
+        raise argparse.ArgumentTypeError("both server counts must be positive")
+    return a, b
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -568,12 +638,16 @@ def parse_args(argv=None):
                          help="primary deck filter, or all to omit the filter")
         if name == "eval-v6":
             sub.add_argument("--value-ckpt", type=Path)
+            sub.add_argument("--opp-value-ckpt", type=Path, default=None)
             sub.add_argument("--ev-prior-lambda", type=float)
             sub.add_argument("--prior-temp", type=float)
             sub.add_argument("--cross-decks", action=argparse.BooleanOptionalAction, default=False)
             sub.add_argument("--opp-is-v62", action=argparse.BooleanOptionalAction, default=False)
             sub.add_argument("--use-q-head", action=argparse.BooleanOptionalAction, default=False)
             sub.add_argument("--v62-eot-mask", action=argparse.BooleanOptionalAction, default=True)
+            sub.add_argument("--v62-eot-only-value", action=argparse.BooleanOptionalAction, default=False)
+            for slot in range(2):
+                sub.add_argument(f"--v62-eot-mask-mode{slot}", choices=("legacy", "keep_curr_turn", "none"))
             sub.add_argument("--policy-logit-scale", type=float, default=0.0,
                              help="Multiply v6.2 policy logits (0=auto: 30x for dueling_advantage in search)")
             sub.add_argument("--exact-lethal", action=argparse.BooleanOptionalAction, default=False,
@@ -586,7 +660,11 @@ def parse_args(argv=None):
             sub.add_argument("--decks", choices=["standard", "mirror"], default="standard")
             sub.add_argument("--local-servers", type=positive, default=2, help="GPU servers")
             sub.add_argument("--local-slots", type=positive, default=8, help="concurrent shards")
+            sub.add_argument("--split-model-servers", type=split_servers,
+                             help="separate learner/opponent GPU processes, e.g. 2:1")
     a = parser.parse_args(argv)
+    if getattr(a, "opp_value_ckpt", None) and not a.opp_is_v62:
+        parser.error("--opp-value-ckpt requires --opp-is-v62")
     if a.zero_search:
         if getattr(a, "mode", "pure") != "pure" or getattr(a, "opp_mode", None) == "search":
             parser.error("--zero-search requires pure play on both sides")
@@ -606,6 +684,8 @@ def main():
     a.ckpt = a.ckpt.resolve(strict=True)
     if getattr(a, "value_ckpt", None):
         a.value_ckpt = a.value_ckpt.resolve(strict=True)
+    if getattr(a, "opp_value_ckpt", None):
+        a.opp_value_ckpt = a.opp_value_ckpt.resolve(strict=True)
     a.out_dir = a.out_dir.resolve()
     a.out_dir.mkdir(parents=True, exist_ok=True)
     for name in ("summary.json", "speed.json"):

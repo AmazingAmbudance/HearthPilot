@@ -37,6 +37,17 @@ def catalog(tok):
 DIMS_V3 = dict(dense=128, entity=55, event=34, component=9, deck=2, played=2, action=26)
 
 
+def numeric_dims(categorical, comp_role_vocab):
+    return {**DIMS_V3, "component": comp_role_vocab + 1} if categorical else DIMS
+
+
+def component_role_features(roles, encoder):
+    vocab = encoder.comp_role_vocab
+    if vocab == 8:
+        roles = np.where(roles == 8, 2, roles)
+    return (_EYE8 if vocab == 8 else _EYE9)[roles.clip(0, vocab - 1)] if encoder.categorical else roles / 16
+
+
 def _onehot(val, size):
     idx = min(max(int(val), 0), size - 1)
     result = [0.0] * size
@@ -47,14 +58,17 @@ def _onehot(val, size):
 class V622Encoder(V62Encoder):
     def __init__(self, tokenizer, n_card_tokens=1, max_events=64, max_refs=192,
                  max_entities=128, max_seq_len=1024, categorical: bool = False,
-                 canonical_hand_slot: bool = False):
+                 canonical_hand_slot: bool = False, comp_role_vocab: int = 8):
         super().__init__(tokenizer, max_events, max_refs, max_entities, max_seq_len)
         if n_card_tokens < 1:
             raise ValueError("n_card_tokens must be positive")
         self.n_card_tokens = n_card_tokens
         self.categorical = bool(categorical)
         self.canonical_hand_slot = bool(canonical_hand_slot)
-        self.dims = DIMS_V3 if self.categorical else DIMS
+        if comp_role_vocab not in (8, 9):
+            raise ValueError("comp_role_vocab must be 8 or 9")
+        self.comp_role_vocab = comp_role_vocab
+        self.dims = numeric_dims(self.categorical, comp_role_vocab)
         self.catalog = catalog(tokenizer)
         self.card_to_gid = self.catalog.ids
 
@@ -148,7 +162,9 @@ class V622Encoder(V62Encoder):
             emit(6, "entity", [*zones, slot_val, u, *attrs], r, i)
             for c, role in comps:
                 r, u = refs[c]
-                roles = _onehot(role, 8) if self.categorical else [role/16]
+                if role == 8 and self.comp_role_vocab == 8:
+                    role = 2
+                roles = _onehot(role, self.comp_role_vocab) if self.categorical else [role/16]
                 emit(7, "component", [*roles, u], r, i)
         for tag, name, items in ((8, "deck", deck), (9, "played", played)):
             for c, count in items:
@@ -281,7 +297,7 @@ def encode_wire_batch_v2(rows, encoder, wire_to_gid, wire_is_unk, *, use_cache=T
                 pos = (p + owner + 1 + np.arange(len(owner))).astype(np.int32)
                 tables[0, i, pos] = wire_to_gid[c]
                 data["ent_id"][i, pos] = owner + 1
-                emit("component", 7, pos, _EYE8[role.clip(0, 7)] if categorical else role / 16,
+                emit("component", 7, pos, component_role_features(role, encoder),
                      wire_is_unk[c])
             p += n + int(counts.sum())
         for tag, name in ((8, "deck"), (9, "played")):

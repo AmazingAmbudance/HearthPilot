@@ -84,6 +84,10 @@ internal static partial class TurnValueExperiment
                 "Unexpected choice_cover_max defaults or bounds.");
             Reject("ev_rerank_top", "-1");
             Reject("ev_rerank_top", "33");
+            Reject("ev_max_per_root", "-1");
+            Reject("ev_max_per_root", "33");
+            Reject("ev_keep_policy_top", "2");
+            Reject("ev_keep_policy_top", "1", ("ev_rerank_top", "0"));
             Reject("ev_worlds", "0");
             Reject("ev_worlds", "65");
             Reject("search_mode", "legacy");
@@ -213,6 +217,34 @@ internal static partial class TurnValueExperiment
             Require(result.Chosen == heroAttack && result.Visits[heroAttack] >= 1 &&
                 result.Q[heroAttack] > result.Q[endTurn],
                 $"End-turn completion did not promote a free hero attack over a rigged END_TURN value (chosen={result.Chosen}, hero={heroAttack}, end={endTurn}, qh={result.Q[heroAttack]}, qe={result.Q[endTurn]}, path={string.Join(',', result.Path.Select(p => p.Type))}).");
+        });
+
+        Verify("gumbel_ev_end_turn_completion_failure_fallback", () =>
+        {
+            var game = Fixture();
+            game.CurrentPlayer.Hero.AttackDamage = 1;
+            game.CurrentPlayer.Hero.IsExhausted = false;
+            game.CurrentPlayer.Opponent.Hero.Health = 20;
+            var pass = Pass(game);
+            var config = gumbel with { PlanReuse = true, EvWorlds = 1, RolloutK = 1, GumbelM = 1 };
+            var baseline = SearchGumbel(game, config, new BeamVerifyEvaluator(), [pass]).Result;
+            bool injected = false;
+            var model = new BeamVerifyEvaluator
+            {
+                Value = (_, history) =>
+                {
+                    if (history.Any(e => e.EventType == AutoHeroAttack + 1 && e.IsOwn))
+                    {
+                        injected = true;
+                        throw new SimulationFailureException(BotAction.From(pass), new InvalidOperationException("fixture fault"));
+                    }
+                    return 0;
+                }
+            };
+            var result = SearchGumbel(game, config with { EndTurnCompletion = true }, model, [pass]).Result;
+            Require(injected && result.Chosen == baseline.Chosen && result.Path.SequenceEqual(baseline.Path) &&
+                result.Visits.SequenceEqual(baseline.Visits) && result.BestQ.SequenceEqual(baseline.BestQ),
+                "A failed optional completion did not preserve the original search result.");
         });
 
         Verify("gumbel_ev_end_turn_completion_guards", () =>

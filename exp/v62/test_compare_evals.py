@@ -59,6 +59,18 @@ class ComparisonTests(unittest.TestCase):
             c.main(args + ["--ref", "B"])
             self.assertEqual(json.loads(out.read_bytes())["paired"]["基准"]["overall"]["mean"], -.0625)
 
+    def test_primary_and_opponent_groups(self):
+        report = c.summarize({
+            (7, 1, 0): ("爆牌贼", "A", 1.),
+            (7, 1, 1): ("A", "爆牌贼", 0.),
+            (7, 2, 0): ("脏牧", "B", .5),
+        })
+        for group, count, mean in (("control5", 2, .75), ("other13", 1, 0.),
+                                   ("opp_control5", 1, 0.), ("opp_other13", 2, .75)):
+            with self.subTest(group=group):
+                self.assertEqual(report[group]["games"], count)
+                self.assertEqual(report[group]["mean"], mean)
+
     def test_ratio(self):
         self.assertEqual(c.CONTROL5, set("爆牌贼 脏牧 恩佐斯贼 兆示鲜血K 控制鲜血K".split()))
         r = c.estimate([(1, 1), (0, 3), (0, 0)])

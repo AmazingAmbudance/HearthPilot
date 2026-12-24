@@ -12,8 +12,8 @@ internal static partial class TurnValueExperiment
 {
     private const int AutoDenseDim = 128, AutoTokAttrDim = 44, AutoMaxComp = 6, AutoMaxEffects = 24;
         private const int AutoStartOfGameEventType = 12, AutoCardBurnedEventType = 13;
-    private const byte CompModular = 1, CompAssembleHalf = 2, CompOldGodAbility = 3, CompEnchantment = 4,
-        CompStoredSpell = 5, CompHeldMinion = 6, CompCreator = 7;
+    private const byte CompModular = 1, CompAssembleFirstHalf = 2, CompOldGodAbility = 3, CompEnchantment = 4,
+        CompStoredSpell = 5, CompHeldMinion = 6, CompCreator = 7, CompAssembleSecondHalf = 8;
     private const GameTag AutoScriptData3 = (GameTag)2889;
 
     internal sealed record AutoToken(string CardId, int Zone, int Slot, float[] Attrs,
@@ -253,6 +253,7 @@ internal static partial class TurnValueExperiment
     {
         bool known = ent is not (null or Unknown);
         var printed = known ? PrintedFor(ent.Card) : null;
+        int giftId = isOwn && known ? ent[GameTag.DARK_GIFT_ENTITY] : 0;
         string[] ids = null;
         int[] roles = null;
         int count = 0;
@@ -260,8 +261,24 @@ internal static partial class TurnValueExperiment
         {
             AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_1);
             AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_2);
-            AddPart(CompAssembleHalf, AssembleRules.FirstHalf);
-            AddPart(CompAssembleHalf, AssembleRules.SecondHalf);
+            AddPart(CompAssembleFirstHalf, AssembleRules.FirstHalf);
+            AddPart(CompAssembleSecondHalf, AssembleRules.SecondHalf);
+        }
+        if (giftId > 0 &&
+            ReadEntity(game, giftId) is { } giftEntity && giftEntity is not Unknown &&
+            giftEntity.Card?.Id is { } giftCardId)
+        {
+            Add(CompEnchantment, DarkGifts.Registry.FirstOrDefault(g => g.SpellId == giftCardId)?.EnchantmentId
+                ?? giftCardId);
+        }
+        if (isOwn && known && ent.Controller is { Choice: { } choice } owner &&
+            game.Resolution.CurrentEffect is { NextStep: 2 } frame && frame.ControllerId == owner.Id &&
+            frame.RecipeKey.StartsWith("assemble/", StringComparison.Ordinal) && frame.DecisionId == choice.DecisionId &&
+            choice.Choices.Contains(ent.Id) &&
+            ReadEntity(game, frame.Restore(game).Number) is { } body && body is not Unknown &&
+            body.Controller == owner && body.Zone?.Type == Zone.SETASIDE)
+        {
+            Add(CompCreator, body.Card?.Id);
         }
         if (ent is Minion minion && printed.OldGodAbilities.Length != 0 && !minion.IsSilenced)
         {
@@ -335,7 +352,7 @@ internal static partial class TurnValueExperiment
         (def[GameTag.MODULAR_ENTITY_PART_1] != 0 || def[GameTag.MODULAR_ENTITY_PART_2] != 0 ||
          def[AssembleRules.FirstHalf] != 0 || def[AssembleRules.SecondHalf] != 0);
     private static bool AutoHasParts(int[] roles) => roles != null &&
-        Array.Exists(roles, role => role is CompModular or CompAssembleHalf);
+        Array.Exists(roles, role => role is CompModular or CompAssembleFirstHalf or CompAssembleSecondHalf);
 
     private sealed class AutoPrintedCard
     {
@@ -677,7 +694,8 @@ internal static partial class TurnValueExperiment
             (FairBotState.FastPath || PayloadRules.Entries(entity, 1).Length == 0) && card.Held == null &&
             PrintedFor(entity.Card).OldGodAbilities.Length == 0 &&
             entity[GameTag.MODULAR_ENTITY_PART_1] == 0 && entity[GameTag.MODULAR_ENTITY_PART_2] == 0 &&
-            entity[AssembleRules.FirstHalf] == 0 && entity[AssembleRules.SecondHalf] == 0;
+            entity[AssembleRules.FirstHalf] == 0 && entity[AssembleRules.SecondHalf] == 0 &&
+            entity[GameTag.DARK_GIFT_ENTITY] == 0;
 
         void Add(string cardId, int zone, int slot, float[] attrs, int entityId = 0,
             (string[] CompIds, int[] CompRoles) components = default)
@@ -1467,6 +1485,50 @@ internal static partial class TurnValueExperiment
             return trace;
         }
 
+        public static AutoMatchTrace ForFairTruncatedRollout(AutoMatchTrace source, Game branch, int seed, int ownSeat,
+            AutoEventLog ownLog, AutoEventLog oppLog, IReadOnlyDictionary<string, int> knownDeck)
+        {
+            var deck = source.decks[ownSeat];
+            var copy = new AutoMatchTrace(seed, ownSeat == 1 ? deck : null, ownSeat == 2 ? deck : null,
+                source.Brain, captureOpening: false, privileged: false, trackMissedFreeDamage: false)
+            {
+                opened = true, capturedStartOfGame = true
+            };
+            copy.logs[ownSeat] = ownLog.Clone();
+            if (oppLog != null) copy.logs[3 - ownSeat] = oppLog.Clone();
+            else copy.logs[3 - ownSeat].SeedHistory(ownLog.FromOtherSeat(), branch.Turn);
+
+            var own = Seat(branch, ownSeat);
+            if (deck != null && own.DeckCards.All(card => string.IsNullOrEmpty(card.Id)))
+            {
+                own.DeckCards.Clear();
+                own.DeckCards.AddRange(deck.Main);
+            }
+            // Re-anchor at the sampled endpoint. The original ledger can reference unprojected history.
+            var ledger = OwnDeckLedger.Observe(branch, own, null).AtFairRoot(branch, own, knownDeck);
+            if (source.ledgers[ownSeat] is { } observed)
+            {
+                // History projection can omit private packets previously observed by the owner.
+                // Merge into the new snapshot only, keeping newer sampled observations authoritative.
+                var definitions = new Dictionary<int, string>(RolloutLedgerDefinitions(ledger));
+                foreach (var (id, name) in RolloutLedgerDefinitions(observed)) definitions.TryAdd(id, name);
+                RolloutLedgerDefinitions(ledger) = definitions;
+            }
+            copy.ledgers[ownSeat] = ledger;
+            source.previous.CopyTo(copy.previous, 0);
+            source.turnStart.CopyTo(copy.turnStart, 0);
+            source.seenTurn.CopyTo(copy.seenTurn, 0);
+            foreach (var card in own.HandZone)
+            {
+                if (source.handEntered.TryGetValue(card.Id, out int turn)) copy.handEntered[card.Id] = turn;
+                if (source.mulliganKept.Contains(card.Id)) copy.mulliganKept.Add(card.Id);
+            }
+            return copy;
+        }
+
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "definitions")]
+        private static extern ref Dictionary<int, string> RolloutLedgerDefinitions(OwnDeckLedger ledger);
+
         public AutoMatchTrace ForkReplay()
         {
             var copy = new AutoMatchTrace(seed, decks[1], decks[2], brain, false, false)
@@ -1704,12 +1766,14 @@ internal static partial class TurnValueExperiment
         int EvRerankTop = 0, bool EvRerankRollout = false, string EvPick = "argmax", double EvPickTemp = 0.02,
         bool EndTurnCompletion = false, int ChoiceCoverMax = 4, double EvPriorLambda = 0.0, string EvDiagLog = "",
         bool DeterministicSearch = false, bool PassiveCapture = false, bool SlimWire = false, bool ProfilePhases = false,
-        bool NnDedup = false, string ShardFormat = "jsonl", string SampleTurn = "first", bool TrackMissedFreeDamage = true)
+        bool NnDedup = false, string ShardFormat = "jsonl", string SampleTurn = "first", bool TrackMissedFreeDamage = true,
+        int EvMaxPerRoot = 0, bool EvKeepPolicyTop = false)
     {
         public bool AnalyzeIntent => AntiOptimism || IntentSearch || PlanEval || ThreatEval || DefenseFallback || BlunderGuards ||
             !string.IsNullOrEmpty(ExplainLog);
         public bool UseClock => ClockMode != "off";
         public bool UseBeamEv => SearchMode == "beam_ev";
+        public bool UseBatchedEvReply => ReplyMode is "ev_reply_crn" or "ev_reply_own_sot";
 
         public void RequireClockHead(IAutoStoneEvaluator model)
         {
@@ -1738,9 +1802,9 @@ internal static partial class TurnValueExperiment
             return new AutoV63Context(search, brain);
         }
 
-        private AutoV63Context(AutoSearchOptions search, BrainOptions brain)
+        internal AutoV63Context(AutoSearchOptions search, BrainOptions brain, UniStoneEnsemble ensemble = null)
         {
-            UniEns = UniStoneEnsemble.Load(AutoModelPaths(search.V63UniStone));
+            UniEns = ensemble ?? UniStoneEnsemble.Load(AutoModelPaths(search.V63UniStone));
             Hooks = UniEns.CreateHooks(search.V63HMix, search.V63NnScale, "minimax");
             Budget = ResolveSearchBudget("fast", brain);
             Brain = brain;
@@ -2517,9 +2581,9 @@ internal static partial class TurnValueExperiment
         return budget;
     }
 
-    private static int ReadTruncLethalK(Dictionary<string, string> options)
+    private static int ReadTruncLethalK(Dictionary<string, string> options, int defaultValue = 0)
     {
-        int lethalK = V7Int(options, "trunc_lethal_k", 0);
+        int lethalK = V7Int(options, "trunc_lethal_k", defaultValue);
         if (lethalK is < 0 or > ushort.MaxValue)
             throw new ArgumentException("Expected trunc_lethal_k in 0..65535.");
         return lethalK;
@@ -2583,6 +2647,14 @@ internal static partial class TurnValueExperiment
         int evRerankTop = V7Int(options, "ev_rerank_top", 0);
         if (evRerankTop is < 0 or > 32)
             throw new ArgumentException("Expected ev_rerank_top in 0..32.");
+        int evMaxPerRoot = V7Int(options, "ev_max_per_root", 0);
+        bool evKeepPolicyTop = Flag("ev_keep_policy_top");
+        if (evMaxPerRoot is < 0 or > 32)
+            throw new ArgumentException("Expected ev_max_per_root in 0..32.");
+        if (evRerankTop == 0 && evMaxPerRoot > 0)
+            throw new ArgumentException("ev_max_per_root > 0 requires ev_rerank_top > 0.");
+        if (evRerankTop == 0 && evKeepPolicyTop)
+            throw new ArgumentException("ev_keep_policy_top=1 requires ev_rerank_top > 0.");
         string evPick = options.GetValueOrDefault("ev_pick", "argmax").ToLowerInvariant();
         if (evPick is not ("argmax" or "softmax"))
             throw new ArgumentException("Expected ev_pick=argmax or softmax.");
@@ -2646,6 +2718,7 @@ internal static partial class TurnValueExperiment
             BeamBranch: BeamOption("beam_branch", 4, 32), BeamTopK: BeamOption("beam_top_k", 8),
             EvWorlds: beamEv || evRerankTop > 0 ? BoundedEvOption("ev_worlds", 12, 64) : 12,
             EvRerankTop: evRerankTop, EvRerankRollout: Flag("ev_rerank_rollout"),
+            EvMaxPerRoot: evMaxPerRoot, EvKeepPolicyTop: evKeepPolicyTop,
             EvPick: evPick, EvPickTemp: evPickTemp, EndTurnCompletion: Flag("end_turn_completion"),
             ChoiceCoverMax: Math.Max(0, V7Int(options, "choice_cover_max", 4)),
             EvPriorLambda: ReadEvPriorLambda(options, "ev_prior_lambda", 0.0),
@@ -2663,15 +2736,17 @@ internal static partial class TurnValueExperiment
             search.EotEval is not ("neural" or "delta")))
             throw new ArgumentException("search_mode=beam_ev requires sibling_log=off, eot_eval=neural or delta, and cannot use reply_mode=trunc_crn.");
         if (search.DeckPlans.Length > 0) _ = TwoLayerPlanBook.Load(search.DeckPlans);
-        if (search.ReplyMode == "trunc_crn")
+        if (search.ReplyMode == "trunc_crn" || search.UseBatchedEvReply)
         {
+            bool batchedEvReply = search.UseBatchedEvReply;
             search = search with
             {
-                TruncPlies = V7Int(options, "trunc_plies", 2), TruncWorlds = V7Int(options, "trunc_worlds", 8),
+                TruncPlies = V7Int(options, "trunc_plies", batchedEvReply ? 1 : 2), TruncWorlds = V7Int(options, "trunc_worlds", 8),
                 TruncRolloutK = V7Int(options, "trunc_rollout_k", 1), TruncTemp = V7Double(options, "trunc_temp", 0.0),
-                TruncLethalK = ReadTruncLethalK(options),
+                TruncLethalK = ReadTruncLethalK(options, batchedEvReply ? 64 : 0),
                 TruncOpp = options.GetValueOrDefault("trunc_opp", "self").ToLowerInvariant(),
-                TruncOppBudget = ReadTruncOppBudget(options), TruncMargin = V7Double(options, "trunc_margin", 0.0)
+                TruncOppBudget = ReadTruncOppBudget(options), TruncMargin = V7Double(options, "trunc_margin",
+                    search.ReplyMode == "ev_reply_own_sot" ? 0.12 : batchedEvReply ? 0.10 : 0.0)
             };
             if (search.TruncOpp is not ("self" or "v63fast" or "v5fast"))
                 throw new ArgumentException("Expected trunc_opp=self, v63fast, or v5fast.");
@@ -2687,7 +2762,7 @@ internal static partial class TurnValueExperiment
             || !Nonnegative(search.GumbelScale ?? 0) || !Nonnegative(search.GumbelCVisit) || !Nonnegative(search.GumbelCScale))
             throw new ArgumentException("Invalid AutoStone search options.");
         double maxReplyBlend = search.ReplyMode == "neural_delta" ? 4 : 1;
-        if (search.ReplyMode is not ("none" or "neural" or "beam" or "v63_minimax" or "neural_delta" or "trunc_crn")
+        if ((search.ReplyMode is not ("none" or "neural" or "beam" or "v63_minimax" or "neural_delta" or "trunc_crn") && !search.UseBatchedEvReply)
             || search.ReplyNodes is < 1 or > 1000
             || !UnitInterval(search.ReplyBeta) || !Nonnegative(search.ReplyBlend) || search.ReplyBlend > maxReplyBlend
             || replyUpdateQ is not (0 or 1))
@@ -2826,9 +2901,85 @@ internal static partial class TurnValueExperiment
         return (Winner(live), live.Turn);
     }
 
+    private static AutoSearchOptions ResolveOpponentSearch(Dictionary<string, string> options, AutoSearchOptions search,
+        bool self, bool duel = false)
+    {
+        if (self) return search;
+        string[] isolated = ["ev_max_per_root", "ev_keep_policy_top", "end_turn_completion"];
+        string[] replyKeys = ["reply_top", "reply_w", "reply_nodes", "reply_beta", "reply_blend", "reply_update_q",
+            "reply_gate", "trunc_plies", "trunc_worlds", "trunc_rollout_k", "trunc_temp", "trunc_lethal_k",
+            "trunc_opp", "trunc_opp_budget", "trunc_margin"];
+        string[] twoLayerKeys = ["deck_plans", "plan_scale", "threat_eval", "defense_fallback", "blunder_guards",
+            "trailing_hp", "intent_search", "plan_eval"];
+        string[] beamKeys = ["beam_w", "beam_boost_w", "beam_branch", "beam_top_k"];
+        string[] overrides = ["search_mode", "rollout_k", "gumbel_m", "ev_rerank_top", "ev_rerank_rollout", "ev_worlds",
+            "ev_prior_lambda", "exact_lethal", "lethal_k", "plan_reuse", "root_dedupe_pos", "anti_optimism",
+            "q_agg", "q_norm", "eot_eval", "delta_v_beta", "reply_mode", "two_layer", "choice_cover_max",
+            "deterministic_search"];
+        var other = new Dictionary<string, string>(options, options.Comparer);
+        foreach (string key in isolated) other.Remove(key);
+        other.Remove("ev_diag_log");
+        other.Remove("explain_log");
+
+        static bool LearnerOnly(AutoSearchOptions config) => config.ReplyMode == "ev_reply_own_sot" ||
+            config is { ReplyMode: "ev_reply_crn", TruncPlies: 2 };
+        bool explicitReply = options.ContainsKey("opp_reply_mode");
+        if (LearnerOnly(search) || explicitReply &&
+            !string.Equals(search.ReplyMode, options["opp_reply_mode"], StringComparison.OrdinalIgnoreCase))
+        {
+            other["reply_mode"] = "none";
+            foreach (string key in replyKeys) other.Remove(key);
+        }
+        if (options.GetValueOrDefault("opp_two_layer") == "0")
+            foreach (string key in twoLayerKeys) other.Remove(key);
+        if (options.TryGetValue("opp_search_mode", out var mode) && mode != "beam_ev")
+            foreach (string key in beamKeys) other.Remove(key);
+        foreach (string key in overrides.Concat(isolated).Concat(replyKeys).Concat(twoLayerKeys).Concat(beamKeys))
+            if (options.TryGetValue("opp_" + key, out var value) && !(key == "eot_eval" && value == "same"))
+                other[key] = value;
+        var resolved = AutoSearch(other, duel);
+        if (LearnerOnly(resolved))
+            throw new ArgumentException($"Opponent search does not support {resolved.ReplyMode} with trunc_plies={resolved.TruncPlies}.");
+        return resolved;
+    }
+
+    private static int ResolveOpponentMullDraws(Dictionary<string, string> options, bool self, int own, int fallback)
+    {
+        int draws = self ? own : V7Int(options, "opp_mull_draws", fallback);
+        if (draws < 1) throw new ArgumentException("Expected opp_mull_draws >= 1.");
+        return draws;
+    }
+
+    private static System.Text.Json.Nodes.JsonObject AutoRolloutOpponentConfig(AutoSearchOptions search, int lethalMs, bool full)
+    {
+        var config = JsonSerializer.SerializeToNode(new
+        {
+            search.RolloutK, search.GumbelM, search.EvRerankTop, search.EvWorlds, search.SearchMode, search.ExactLethal,
+            search.LethalK, LethalMs = lethalMs, search.PlanReuse, search.EvPriorLambda, search.EvMaxPerRoot,
+            search.EvKeepPolicyTop, afterstate_ev = false, EvFreshWorlds = false,
+            AdvSpreadGate = 0, PriorTemp = 1, SearchRandomProb = 0, MullTemp = 0
+        }).AsObject();
+        if (!full) return config;
+        config["QAgg"] = search.QAgg;
+        config["QNorm"] = search.QNorm;
+        config["EvRerankRollout"] = search.EvRerankRollout;
+        config["EotEval"] = search.EotEval;
+        config["RootDedupePos"] = search.RootDedupePos;
+        config["AntiOptimism"] = search.AntiOptimism;
+        config["EndTurnCompletion"] = search.EndTurnCompletion;
+        config["DeterministicSearch"] = search.DeterministicSearch;
+        config["TwoLayer"] = search.TwoLayer;
+        config["ReplyMode"] = search.ReplyMode;
+        config["ChoiceCoverMax"] = search.ChoiceCoverMax;
+        return config;
+    }
+
     public static int AutoStoneRollout(string[] args)
     {
         var options = SamplingOptions(args);
+        bool recordPolicy = SrbFlag(options, "record", true);
+        bool swapDecks = SrbFlag(options, "swap_decks", false);
+        bool reportFull = SrbFlag(options, "report_full_opp_cfg", false);
         int groups = V7Int(options, "group_k", 1), lethalMs = V7Int(options, "lethal_ms", 0);
         int mullDraws = V7Int(options, "mull_draws", 4);
         double temp = V7Double(options, "temp", 1);
@@ -2836,14 +2987,19 @@ internal static partial class TurnValueExperiment
             throw new ArgumentException("Expected group_k in 1..8 and nonnegative lethal_ms and temp.");
         if (mullDraws < 1) throw new ArgumentException("Expected mull_draws >= 1.");
         var search = AutoSearch(options);
+        _ = ReadEvPriorLambda(options, "opp_ev_prior_lambda", search.EvPriorLambda);
         var run = new AutoRun(options, seeds: 1);
         using var batcher = AutoBatch(options, run.Workers, out var ipc);
-        double oppEvPriorLambda = ReadEvPriorLambda(options, "opp_ev_prior_lambda", search.EvPriorLambda);
         string outPath = V7Required(options, "out");
         if (!string.IsNullOrEmpty(search.EvDiagLog)) AutopsyCheckOutputPaths(outPath, search.EvDiagLog);
         string spec = options.GetValueOrDefault("opp_model", "self");
         bool self = spec.Equals("self", StringComparison.OrdinalIgnoreCase);
-        var otherSearch = self ? search : search with { EvPriorLambda = oppEvPriorLambda, EvDiagLog = "" };
+        var otherSearch = ResolveOpponentSearch(options, search, self);
+        bool isolateMulligan = reportFull || search.ReplyMode == "ev_reply_own_sot" ||
+            search is { ReplyMode: "ev_reply_crn", TruncPlies: 2 };
+        int oppMullDraws = ResolveOpponentMullDraws(options, self, mullDraws, isolateMulligan ? 4 : mullDraws);
+        int oppLethalMs = self ? lethalMs : V7Int(options, "opp_lethal_ms", lethalMs);
+        if (oppLethalMs < 0) throw new ArgumentException("Expected opp_lethal_ms >= 0.");
         bool v5 = spec.Equals("v5", StringComparison.OrdinalIgnoreCase);
         long v5Before = V5PathGuard.Hits;
         bool binary = search.ShardFormat == "bin";
@@ -2854,13 +3010,15 @@ internal static partial class TurnValueExperiment
         using var guard = guarded ? V5PathGuard.Forbid() : null;
         var v63 = AutoV63Context.Create(search, run.Brain);
         var truncOpp = AutoTruncOppContext.Create(search, options, run);
+        var otherV63 = self ? v63 : AutoV63Context.Create(otherSearch, run.Brain);
+        var otherTrunc = self ? truncOpp : AutoTruncOppContext.Create(otherSearch, options, run);
         using var model = new AutoStoneGpuClient(V7Required(options, "model"), search.SlimWire, batcher, ipc);
         bool v6 = spec.Equals("v6fast", StringComparison.OrdinalIgnoreCase);
         var settings = v5 || v6 ? AutoOpponentSettings(options, run.Brain, v5) : null;
         if (search.DeterministicSearch && settings?.MctsCfg is { } mcts) mcts.MaxMs = 0;
         using var otherModel = self || settings != null ? null : new AutoStoneGpuClient(spec, otherSearch.SlimWire, batcher, ipc);
         search.RequireClockHead(model);
-        if (otherModel != null) search.RequireClockHead(otherModel);
+        if (otherModel != null) otherSearch.RequireClockHead(otherModel);
         var pbrs = options.TryGetValue("pbrs_unistone", out var pbrsSpec)
             ? UniStoneEnsemble.Load(AutoModelPaths(pbrsSpec)) : null;
         bool privileged = options.GetValueOrDefault("include_privileged", "1") == "1";
@@ -2879,17 +3037,19 @@ internal static partial class TurnValueExperiment
             using var timing = profile?.StartGame();
             try
             {
+                if (swapDecks) (primary, opponent) = (opponent, primary);
                 var (deck1, deck2) = seat == 1 ? (primary, opponent) : (opponent, primary);
-                var trace = new AutoMatchTrace(seed, deck1, deck2, run.Brain, captureOpening: true, privileged, pbrs,
+                var trace = new AutoMatchTrace(seed, deck1, deck2, run.Brain, captureOpening: recordPolicy, privileged, pbrs,
                     search.TrackMissedFreeDamage);
                 var learner = new AutoStoneSeatPolicy(model, seed, seat, primary, temp, lethalMs, search, trace, group, mullDraws,
                     v63, truncOpp: truncOpp);
                 var other = settings != null ? null : new AutoStoneSeatPolicy(otherModel ?? model, seed, 3 - seat, opponent,
-                    temp, lethalMs, otherSearch, trace, group, mullDraws, v63, truncOpp: truncOpp);
+                    temp, oppLethalMs, otherSearch, trace, group, oppMullDraws, otherV63, truncOpp: otherTrunc);
                 var (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, other, settings,
-                    record: true, recordOther: self);
+                    record: recordPolicy, recordOther: self);
                 var record = new AutoRolloutGame(seed, seat, group, primary.Label, opponent.Label, winner, turns,
-                    trace.Openings, trace.EotSamples.ToArray(), trace.Steps.ToArray(), trace.Log(1).All(), trace.Log(2).All(),
+                    trace.Openings, trace.EotSamples.ToArray(), trace.Steps.ToArray(),
+                    recordPolicy ? trace.Log(1).All() : [], recordPolicy ? trace.Log(2).All() : [],
                     trace.SiblingGroups.Count > 0 ? trace.SiblingGroups.ToArray() : null,
                     trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2);
                 if (binary) binaryRecords[index] = record;
@@ -2921,11 +3081,15 @@ internal static partial class TurnValueExperiment
         int errors = run.Games * groups - games;
         if (errors == 0 && games > 0) shard?.Finish();
         profile?.Report();
-        Console.WriteLine(JsonSerializer.Serialize(new { games, errors, steps, mull_draws = mullDraws,
+        var summary = JsonSerializer.SerializeToNode(new { games, errors, steps, mull_draws = mullDraws,
+            swap_decks = swapDecks, record = recordPolicy,
             TurnsSeat1 = turnsSeat1, TurnsSeat2 = turnsSeat2,
             MissedFreeDamageSeat1 = missedFreeDamageSeat1, MissedFreeDamageSeat2 = missedFreeDamageSeat2,
             max_distinct_search_roots = rootCoverage.DefaultIfEmpty().Max(),
-            v5_hits = batcher == null && !binary && !fastPath ? (long?)null : V5PathGuard.Hits - v5Before }, AutoJson));
+            v5_hits = batcher == null && !binary && !fastPath ? (long?)null : V5PathGuard.Hits - v5Before }, AutoJson).AsObject();
+        if (reportFull || options.ContainsKey("opp_mull_draws")) summary["opp_mull_draws"] = oppMullDraws;
+        summary["opp_cfg"] = settings == null ? AutoRolloutOpponentConfig(otherSearch, oppLethalMs, reportFull) : null;
+        Console.WriteLine(summary.ToJsonString());
         return games > 0 && (!binary || errors == 0) ? 0 : 1;
     }
 

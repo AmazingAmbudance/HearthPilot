@@ -109,7 +109,8 @@ def summarize(games, ref=None):
         raise ValueError("paired key mismatch")
     seeds = sorted({k[0] for k in games})
     groups = {g: {s: [0., 0] for s in seeds}
-              for g in ("overall", "seat1", "seat2", "control5", "other13")}
+              for g in ("overall", "seat1", "seat2", "control5", "other13",
+                        "opp_control5", "opp_other13")}
     diffs = []
     for key, (primary, opponent, score) in games.items():
         seed, seat, swap = key
@@ -118,7 +119,9 @@ def summarize(games, ref=None):
                 raise ValueError(f"Primary/Opponent mismatch at {key}")
             score -= ref[key][2]
             diffs.append(score)
-        for group in ("overall", f"seat{seat}", "control5" if primary in CONTROL5 else "other13"):
+        for group in ("overall", f"seat{seat}",
+                      "control5" if primary in CONTROL5 else "other13",
+                      "opp_control5" if opponent in CONTROL5 else "opp_other13"):
             pair = groups[group][seed]
             pair[0] += score
             pair[1] += 1

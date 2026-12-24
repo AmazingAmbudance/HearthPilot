@@ -21,6 +21,21 @@ OUT = ROOT / "v6.2/v6.2.2"
 TOKENIZER = ARCHIVE / "tokenizer.json"
 
 
+def test_raw_component_role_width(tmp_path):
+    from v62.gpu_server import load_v62
+
+    tok = V62Tokenizer(cards={"BODY": [1], "DONOR": [2]})
+    for categorical, vocab in ((False, 8), (True, 8), (True, 9)):
+        cfg = V622Config(vocab_size=32, d_model=16, n_heads=2, ffn_dim=32,
+                         n_reader_layers=1, n_game_layers=1, categorical=categorical, comp_role_vocab=vocab)
+        path = tmp_path / "raw.pt"
+        model = V622Model(cfg)
+        torch.save(model.state_dict(), path)
+        loaded, _ = load_v62(path, tok, heads=cfg.n_heads)
+        assert loaded.config.comp_role_vocab == vocab
+        assert loaded.numeric["component"].proj[0].in_features == (vocab + 1 if categorical else 2)
+
+
 def scan(enc, paths, count):
     cards = ["", *enc.tokenizer.card_tokens, "UNKNOWN", "UNK", "HIDDEN", "?"]
     vocab = {c: i for i, c in enumerate(cards)}
