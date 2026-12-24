@@ -136,7 +136,7 @@ To measure the bounded prior, add `ev_rerank_top=4 gumbel_scale=0 eot_eval=neura
 
 In a focused single-deck Egg Warrior evaluation, `v6 vs v5` reached **81.25%** (`325/400`).
 
-## Recent Updates on `dev`
+## Recent Updates
 
 - Merged the `v7` (`S8` Champion) research and engine stack: Multi-World Value Lab ([`exp/v62_value_lab/`](exp/v62_value_lab/)), heterogeneous `V62 + AutoStoneNet` policy/EOT/SOT/Turn0 routing with checkpoint deduplication (`exp/v62/gpu_server.py`, `exp/v62/goal60_eval.py`, `exp/v62/v7_baseline.json`), safe `CompleteEndTurn` completion and full opponent search isolation, zero-leak fair own-perspective 2-ply search (`reply_mode=ev_reply_own_sot` / `ev_reply_crn`), Assemble (4-option choices + split `comp_role_vocab=9` first/second half roles) / Dark Gift (`DARK_GIFT_ENTITY`) / Bashana Treant (`MEND_046`) offline feature & read-only advisor fixes, and `# Deck ID` deduplication in `client/menu_tracker.py`.
 - Merged PRs: #4 keeps awakened native-dormant minions awake in live snapshots; #5 syncs minions captured by live Ectoplasm (`CAP_805t`); #6 enables symmetric four-way duels (`swap_decks=1`); #7 guards against fatigue draw loops in ForagingSlyvern (`BE_859`); #9 adds a lossless search-sampling speedup stack (async cross-game batching, NN dedup, slim/tensor SHM wire, FasterStone fast path, binary shards and an optional Rust + LibTorch CUDA Graph server); #11 honors legal enemy-minion attack targets when a newly played minion gains Rush despite a stale `EXHAUSTED` tag.
@@ -147,7 +147,7 @@ In a focused single-deck Egg Warrior evaluation, `v6 vs v5` reached **81.25%** (
 
 ## `v7` Research Progress (`S8` Champion)
 
-**`v7` checkpoints are not yet published on GitHub Releases.** The full `v7` C# search/feature stack, [`exp/v62/`](exp/v62/), [`exp/v62_value_lab/`](exp/v62_value_lab/), and frozen evaluation manifest [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json) are synced on `dev`.
+**`v7` checkpoints are not yet published on GitHub Releases.** The full `v7` C# search/feature stack, [`exp/v62/`](exp/v62/), [`exp/v62_value_lab/`](exp/v62_value_lab/), and frozen evaluation manifest [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json) are synced in this repository.
 
 All milestones below were evaluated on the [18-deck Legend catalog](exp/standard-decks-legend18.json) via 4-way cross-mirror matches against frozen `r5-3722 (K16 M12)` (`include_privileged=0`, 0 errors):
 
@@ -161,7 +161,7 @@ All milestones below were evaluated on the [18-deck Legend catalog](exp/standard
 
 ## `v6.2.3` Research Progress
 
-**Checkpoints are not yet on GitHub Releases.** Only the [Python research code](exp/v62/) and [18-deck Legend catalog](exp/standard-decks-legend18.json) are synced on `dev`.
+**Checkpoints are not yet on GitHub Releases.** Only the [Python research code](exp/v62/) and [18-deck Legend catalog](exp/standard-decks-legend18.json) are synced in this repository.
 
 Each panel covers all 18 decks over 306 seeds, with four cross-mirror games per seed against `r5-3722` (1,224 games per arm). K16 and PURE columns compare like with like. Both sides use `K16 M12, λ=0.0` for search unless noted.
 

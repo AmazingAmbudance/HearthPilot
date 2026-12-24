@@ -136,7 +136,7 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 
 在蛋战单牌组专项评测中，`v6 vs v5` 的胜率为 **81.25%**（`325/400`）。
 
-## dev 分支近期更新
+## 近期更新
 
 - 已合并 `v7`（`S8` 冠军）研究与工程栈：多世界估值实验室（[`exp/v62_value_lab/`](exp/v62_value_lab/)）、异构 `V62 + AutoStoneNet` 策略/EOT/SOT/Turn0 路由推理与去重（`exp/v62/gpu_server.py`、`exp/v62/goal60_eval.py`、`exp/v62/v7_baseline.json`）、安全回合收尾（`CompleteEndTurn`）与对手搜索参数完全隔离、无泄漏本方视角 2-Ply 搜索（`reply_mode=ev_reply_own_sot` / `ev_reply_crn`）、拼装（Assemble，四选一及前后半段角色分离 `comp_role_vocab=9`）/黑暗赐福（`DARK_GIFT_ENTITY`）/巴莎娜树人（`MEND_046`）离线特征与只读实时建议修复，以及 `client/menu_tracker.py` 的 `# Deck ID` 牌组去重。
 - 已合并社区 PR：#4 在实时快照中保留原生休眠随从的已唤醒状态；#5 同步实时对局中 Ectoplasm（`CAP_805t`）捕获的随从；#6 支持对称四向对战（`swap_decks=1`）；#7 防止 ForagingSlyvern（`BE_859`）在疲劳时循环抽牌；#9 无损带搜索采样加速栈（跨局异步批处理、NN 去重、slim/tensor SHM 传输、FasterStone 快速路径、二进制分片及可选的 Rust + LibTorch CUDA Graph 服务端）；#11 新入场获得突袭的随从在客户端提供合法敌方随从攻击目标时，不再被过期的 `EXHAUSTED` 标记屏蔽。
@@ -147,7 +147,7 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 
 ## v7 研究进展（S8 冠军）
 
-**GitHub Releases 尚未发布 `v7` 检查点权重。** `dev` 已同步全部 `v7` C# 搜索/特征升级、[`exp/v62/`](exp/v62/)、[`exp/v62_value_lab/`](exp/v62_value_lab/) 与冻结评测清单 [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json)。
+**GitHub Releases 尚未发布 `v7` 检查点权重。** 本仓库已同步全部 `v7` C# 搜索/特征升级、[`exp/v62/`](exp/v62/)、[`exp/v62_value_lab/`](exp/v62_value_lab/) 与冻结评测清单 [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json)。
 
 全部里程碑均在 [18 套传说牌组](exp/standard-decks-legend18.json) 上以相同种子四向交叉镜像对战冻结 `r5-3722 (K16 M12)`（`include_privileged=0`，0 错误）：
 
@@ -161,7 +161,7 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 
 ## v6.2.3 研究进展
 
-**GitHub Releases 尚未发布该版本的权重。** `dev` 仅同步了 [Python 研究代码](exp/v62/)和 [18 套传说牌组目录](exp/standard-decks-legend18.json)。
+**GitHub Releases 尚未发布该版本的权重。** 本仓库仅同步了 [Python 研究代码](exp/v62/)和 [18 套传说牌组目录](exp/standard-decks-legend18.json)。
 
 每组评测覆盖全部 18 套牌组，使用 306 个种子，每个种子与 `r5-3722` 交叉镜像对战 4 局，每个实验臂共 1,224 局。K16 和 PURE 两列均为同模式对战。除另有标注外，双方搜索预算均为 `K16 M12, λ=0.0`。
 
