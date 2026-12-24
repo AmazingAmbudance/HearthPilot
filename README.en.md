@@ -65,7 +65,10 @@ The overlay reads `client/config.example.json` by default. To customize the sett
 
 ## Models and rollout data
 
-Download the three checkpoints and `SHA256SUMS.txt` from GitHub Releases. Place the checkpoints under `checkpoints/` and verify the SHA-256 digests before loading them.
+Download checkpoints and `SHA256SUMS.txt` from GitHub Releases and verify the SHA-256 digests before loading:
+
+- **`V7` Release (recommended, `S8` heterogeneous dual-architecture ensemble)**: download `hearthpilot-v7-s8-checkpoints.zip` (all 8 frozen `.pt` weights plus `tokenizer.json`) and `SHA256SUMS.txt`, then extract it at the repository root to populate `checkpoints/v7/...`. Run directly with `python exp/autostone_advisor_bridge.py --v7 --worker exp/bin/Release/net10.0/Experiment.dll` (see [`exp/v62/README.md`](exp/v62/README.md)).
+- **`V6` Release (single-model AutoStoneNet & baseline)**: place the following checkpoints under `checkpoints/`:
 
 | Asset | Purpose |
 | --- | --- |
@@ -147,7 +150,7 @@ In a focused single-deck Egg Warrior evaluation, `v6 vs v5` reached **81.25%** (
 
 ## `v7` Research Progress (`S8` Champion)
 
-**`v7` checkpoints are not yet published on GitHub Releases.** The full `v7` C# search/feature stack, [`exp/v62/`](exp/v62/), [`exp/v62_value_lab/`](exp/v62_value_lab/), and frozen evaluation manifest [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json) are synced in this repository.
+**`v7` (`S8` Champion) checkpoints are published on GitHub Releases (`V7`).** Download `hearthpilot-v7-s8-checkpoints.zip` and `SHA256SUMS.txt`, verify the SHA-256 digests, and extract at the repository root (`checkpoints/v7/...`) to run directly with the synced `v7` C# search/feature stack, [`exp/v62/`](exp/v62/), [`exp/v62_value_lab/`](exp/v62_value_lab/), and frozen evaluation manifest [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json).
 
 All milestones below were evaluated on the [18-deck Legend catalog](exp/standard-decks-legend18.json) via 4-way cross-mirror matches against frozen `r5-3722 (K16 M12)` (`include_privileged=0`, 0 errors):
 

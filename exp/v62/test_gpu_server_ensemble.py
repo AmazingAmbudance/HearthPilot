@@ -8,6 +8,50 @@ import torch
 from exp.v62 import gpu_server as gpu
 
 
+def save_v62(path, **metadata):
+    path.parent.mkdir(parents=True)
+    cfg = gpu.V62Config(vocab_size=272, d_model=16, n_heads=1, n_layers=1, ffn_dim=32)
+    state = gpu.V62RawPolicyModel(cfg).state_dict()
+    torch.save(dict(config=cfg, model=state, **metadata), path)
+
+
+@pytest.fixture
+def stale_member(tmp_path):
+    member = tmp_path / "checkpoints" / "v7" / "policy_ss4" / "final.pt"
+    save_v62(member, tokenizer_path=str(tmp_path / "old" / "tokenizer.json"))
+    return member
+
+
+def test_policy_member_reuses_inline_anchor_tokenizer(stale_member):
+    anchor = stale_member.parent.parent / "base" / "best.pt"
+    save_v62(anchor, tokenizer={"cards": {"ANCHOR": [42]}})
+    args = SimpleNamespace(device="cpu", max_batch=None, bf16=False, tokenizer=None, raw_heads=None,
+                           v62_policy_ensemble0=f"{anchor},{stale_member}")
+    worker = gpu.MixedWorker(args)
+    try:
+        worker.add_v62(0, anchor, args)
+        base = worker.slots[0][0]
+        member, _ = worker.policy_ensembles[base][1]
+        assert member is not base
+        assert worker.encoders[member][0].tokenizer is worker.encoders[base][0].tokenizer
+    finally:
+        worker.close()
+
+
+def test_standalone_member_finds_release_tokenizer(stale_member):
+    gpu.V62Tokenizer(cards={"RELEASE": [42]}).save(stale_member.parent.parent / "tokenizer.json")
+    _, tok = gpu.load_v62(stale_member, None)
+    assert tok.card_tokens == {"RELEASE": (42,)}
+
+
+def test_missing_explicit_tokenizer_does_not_fall_back(stale_member):
+    gpu.V62Tokenizer().save(stale_member.parent / "tokenizer.json")
+    missing = stale_member.parent / "missing.json"
+    with pytest.raises(FileNotFoundError) as exc:
+        gpu.load_v62(stale_member, missing, fallback_tokenizer=gpu.V62Tokenizer())
+    assert Path(exc.value.filename) == missing
+
+
 def row(i, bucket):
     meta = {"turn0": [], "eot": [[6, 1, 0, 0, 0]], "sot": [[6, 0, 0, 0, 0]]}[bucket]
     return dict(id=i, ev_src=[1] * len(meta), ev_meta=meta, played=[], tok_zone=[3], act_ids=[])
@@ -206,7 +250,7 @@ def test_auxiliary_checkpoint_loads_once_per_slot_without_deduping_votes(monkeyp
         return [model.value] * len(rows)
 
     monkeypatch.setattr(gpu, "load_checkpoint", load)
-    monkeypatch.setattr(gpu, "load_v62", lambda *_: (object(), SimpleNamespace(card_tokens={})))
+    monkeypatch.setattr(gpu, "load_v62", lambda *_, **kwargs: (object(), SimpleNamespace(card_tokens={})))
     monkeypatch.setattr(gpu.wire, "eot_mask_tag_ids", lambda *_: ((), ()))
     monkeypatch.setattr(gpu.wire.InferenceWorker, "predict", predict)
     worker = object.__new__(gpu.MixedWorker)

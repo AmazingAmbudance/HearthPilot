@@ -14,9 +14,10 @@
 
 `v7_baseline.json` is the frozen S8 manifest. It pins the checkpoints by SHA-256,
 the V62 policy and value ensembles, the auxiliary AutoStoneNet weights, the EOT
-mask, and the opponent search flags. Put the artifacts at the listed
-`checkpoints/v7/...` paths under `HEARTHPILOT_WORK_ROOT` (default: `runs`) or
-the repository root. The binaries and checkpoints are not included.
+mask, and the opponent search flags. Download `hearthpilot-v7-s8-checkpoints.zip`
+and `SHA256SUMS.txt` from the GitHub `V7` Release, verify the SHA-256 digests,
+and extract into the repository root (or `HEARTHPILOT_WORK_ROOT`, default: `runs`)
+to populate `checkpoints/v7/...`.
 
 The mixed TCP server (`gpu_server.py`) combines V62 policy logits with the
 auxiliary AutoStoneNet policy and blends AutoStoneNet value estimates with the

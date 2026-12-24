@@ -25,7 +25,7 @@ from v62.model_v2 import V622Config, V622Model
 from v62.tokenizer import V62Tokenizer
 
 
-def load_v62(path, tokenizer, heads=None):
+def load_v62(path, tokenizer, heads=None, fallback_tokenizer=None):
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     state = next((checkpoint[k] for k in ("model", "state_dict", "model_state_dict")
                   if k in checkpoint), checkpoint)
@@ -67,16 +67,20 @@ def load_v62(path, tokenizer, heads=None):
         config = (V622Config if config.get("version") in ("v6.2.2", "v6.2.3") else V62Config)(**config)
     if config.version not in ("v6.2.0", "v6.2.1", "v6.2.2", "v6.2.3"):
         raise ValueError(f"Unsupported model version: {config.version}")
-    tok = tokenizer or checkpoint.get("tokenizer", checkpoint.get("tokenizer_path"))
+    tok = tokenizer if tokenizer is not None else checkpoint.get("tokenizer", checkpoint.get("tokenizer_path"))
     if isinstance(tok, str) and tok.lstrip().startswith("{"):
         tok = json.loads(tok)
+    if tokenizer is None and isinstance(tok, (str, Path)):
+        source = Path(tok)
+        if not source.is_file():
+            directory = Path(path).parent
+            candidates = (directory / source, directory / "tokenizer.json", directory.parent / "tokenizer.json")
+            default = fallback_tokenizer if fallback_tokenizer is not None else source
+            tok = next((p for p in candidates if p.is_file()), default)
     if isinstance(tok, dict):
         tok = V62Tokenizer(**tok)
     elif isinstance(tok, (str, Path)):
-        source = Path(tok)
-        if not tokenizer and not source.is_absolute() and not source.is_file():
-            source = Path(path).parent / source
-        tok = V62Tokenizer.load(source)
+        tok = V62Tokenizer.load(Path(tok))
     if not isinstance(tok, V62Tokenizer):
         raise ValueError("Provide --tokenizer for weights without a tokenizer")
     model = V622Model(config) if config.version in ("v6.2.2", "v6.2.3") else V62RawPolicyModel(config)
@@ -407,11 +411,12 @@ class MixedWorker(wire.InferenceWorker):
         use_q = getattr(args, f"use_q_head{slot}", False)
         scale = getattr(args, f"policy_logit_scale{slot}", 1.0)
         loaded = {}
+        tok = None  # The anchor must resolve its own tokenizer before members can reuse it.
 
         def load_member(checkpoint, member_mode, q=False, logit_scale=1.0):
             variants = loaded.setdefault(Path(checkpoint).resolve(), {})
             if not variants:
-                member = load_v62(Path(checkpoint), args.tokenizer, args.raw_heads)
+                member = load_v62(Path(checkpoint), args.tokenizer, args.raw_heads, fallback_tokenizer=tok)
                 key = member_mode, q, effective_policy_scale(member[0], q, logit_scale)
                 variants[key] = member
             else:
@@ -419,7 +424,7 @@ class MixedWorker(wire.InferenceWorker):
                 target = next(iter(variants.values()))[0]
                 key = member_mode, q, effective_policy_scale(target, q, logit_scale)
                 if key not in variants:
-                    variants[key] = load_v62(Path(checkpoint), args.tokenizer, args.raw_heads)
+                    variants[key] = load_v62(Path(checkpoint), args.tokenizer, args.raw_heads, fallback_tokenizer=tok)
             return variants[key]
 
         model, tok = load_member(path, mode, use_q, scale)

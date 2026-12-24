@@ -65,7 +65,10 @@ python client/overlay.py
 
 ## 模型与自博弈
 
-从 GitHub Releases 下载三个检查点及 `SHA256SUMS.txt`，将检查点放在 `checkpoints/`，并在加载前核对 SHA-256。
+从 GitHub Releases 下载检查点及 `SHA256SUMS.txt`，并在加载前核对 SHA-256：
+
+- **`V7` Release（推荐，S8 异构双架构集成）**：下载 `hearthpilot-v7-s8-checkpoints.zip`（含全部 8 个冻结 `.pt` 权重与 `tokenizer.json`）和 `SHA256SUMS.txt`，解压到仓库根目录生成 `checkpoints/v7/...`，即可直接运行 `python exp/autostone_advisor_bridge.py --v7 --worker exp/bin/Release/net10.0/Experiment.dll`（详见 [`exp/v62/README.md`](exp/v62/README.md)）。
+- **`V6` Release（单模型 AutoStoneNet 与基线）**：将以下检查点放在 `checkpoints/`：
 
 | 资源 | 用途 |
 | --- | --- |
@@ -147,7 +150,7 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 
 ## v7 研究进展（S8 冠军）
 
-**GitHub Releases 尚未发布 `v7` 检查点权重。** 本仓库已同步全部 `v7` C# 搜索/特征升级、[`exp/v62/`](exp/v62/)、[`exp/v62_value_lab/`](exp/v62_value_lab/) 与冻结评测清单 [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json)。
+**`v7`（`S8` 冠军）模型权重已发布在 GitHub Releases（`V7`）。** 下载 `hearthpilot-v7-s8-checkpoints.zip` 与 `SHA256SUMS.txt`，校验 SHA-256 后解压到仓库根目录（生成 `checkpoints/v7/...`），即可配合本仓库的 `v7` C# 搜索/特征栈、[`exp/v62/`](exp/v62/)、[`exp/v62_value_lab/`](exp/v62_value_lab/) 与冻结评测清单 [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json) 直接运行。
 
 全部里程碑均在 [18 套传说牌组](exp/standard-decks-legend18.json) 上以相同种子四向交叉镜像对战冻结 `r5-3722 (K16 M12)`（`include_privileged=0`，0 错误）：
 
