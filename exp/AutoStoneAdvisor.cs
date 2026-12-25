@@ -721,6 +721,24 @@ internal static partial class TurnValueExperiment
             scores[reroll] = rolls.Count == 0 ? scores[keep] - 0.1 : rolls.Average(i => (double)values[i]) - 0.005;
             lethal[reroll] = rolls.Count > 0 && allWins;
         }
+        else if (!isTargetChoice && options.Length > 1 &&
+            TryResolveAdaptChoice(req.OwnBoard, req, options, out var adaptSource))
+        {
+            for (int i = 0; i < options.Length; i++)
+            {
+                try
+                {
+                    var game = BuildAdaptChoiceSnapshot(req, adaptSource, options[i], meta, warnings);
+                    slots[i] = AddSample(game, req, true, i, out lethal[i]);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    warnings.Add($"Adapt choice {options[i].EntityId}: {ex.Message}");
+                    slots[i] = Fallback(i);
+                }
+            }
+            scores = Array.ConvertAll(OptionValues(), v => (double)v);
+        }
         else if (!isTargetChoice && options.Length > 1)
         {
             var results = new LiveHandCardDto[options.Length];
