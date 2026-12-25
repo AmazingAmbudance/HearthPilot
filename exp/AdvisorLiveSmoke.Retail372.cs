@@ -129,6 +129,7 @@ internal static partial class TurnValueExperiment
         VerifyEctoplasmLiveSync();
         VerifyCthunDruid();
         VerifyDormantLiveSync();
+        VerifyOverloadLiveSync();
         VerifyUnknownDeadMinions();
         VerifyUnknownHandMinionFallback();
         VerifyFelwoodTreantLiveProgress();
@@ -654,6 +655,18 @@ internal static partial class TurnValueExperiment
             serpent = nativeGame.Player2.BoardZone.Single(card => card.Card.Id == "EDR_840t2");
             Assert(!serpent.IsDormant && !serpent.Untouchable,
                 "sleeping Dreadseed Serpent did not awaken after its 1 remaining turn");
+        }
+
+        void VerifyOverloadLiveSync()
+        {
+            // The client counts overloaded crystals in RESOURCES_USED as well as OVERLOAD_LOCKED.
+            var request = Request("SHAMAN", []);
+            request.OwnHero.BaseMana = 5;
+            request.OwnHero.UsedMana = 4;
+            request.OwnHero.OverloadLocked = 1;
+            var game = Build(request);
+            Assert(game.Player1.RemainingMana == 1 && game.Player1.OverloadLocked == 1,
+                $"overload was charged twice ({game.Player1.RemainingMana} mana left instead of 1)");
         }
 
         void VerifyStoredTreantAndOldGodAlias()
