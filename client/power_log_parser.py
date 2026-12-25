@@ -1434,6 +1434,7 @@ class PowerLogTracker:
         req = self.build_advise_request()
         req["type"] = "choose"
         req["choiceSource"] = self.pending_choice.get("source_card_id", "")
+        req["choiceSourceEntityId"] = int(self.pending_choice.get("source_entity_id") or 0)
         req["choiceType"] = self.pending_choice.get("type", "GENERAL")
         req["choiceEffect"] = self.pending_choice.get("effect_card_id", "")
         opts = []
