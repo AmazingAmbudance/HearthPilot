@@ -162,44 +162,6 @@ All milestones below were evaluated on the [18-deck Legend catalog](exp/standard
 | `S5` | Hybrid `V62 + AutoStoneNet v3` policy/value | `7120` (1,224g) | 59.89% | +69.7 | +197 |
 | **`v7 (S8)`** | **Dual-Arch Ensemble (`V62 + AutoStoneNet v3` policy/EOT/Turn0) + `K48 M20 EV10×16`** | **Virgin blind `9600` (1,224g)** | **62.09%** `[59.68, 64.50]` | **+85.7** | **+213** |
 
-## `v6.2.3` Research Progress
-
-**Checkpoints are not yet on GitHub Releases.** Only the [Python research code](exp/v62/) and [18-deck Legend catalog](exp/standard-decks-legend18.json) are synced in this repository.
-
-Each panel covers all 18 decks over 306 seeds, with four cross-mirror games per seed against `r5-3722` (1,224 games per arm). K16 and PURE columns compare like with like. Both sides use `K16 M12, λ=0.0` for search unless noted.
-
-### `7120000..7120305`
-
-| Arm | K16 | PURE |
-|---|---|---|
-| `A1_r1` (R1_pol + R1_val, max_events=128) | **54.33%** [52.06, 56.60] (S1=60.78%, S2=47.88%, p=1.68e-4) | **57.31%** |
-| `armB2` (max_events=64) | **51.47%** | **58.74%** [56.43, 61.05] (p=9.31e-14) |
-
-The R1/B2 2×2 policy × value swaps suggest strong synergy in the matched `A1_r1` (54.33% vs `r1p_b2V` 52.29%, `b2p_r1V` 51.23%; `r1p_chV` 52.37%).
-
-| Other K16 arms | λ | Win rate |
-|---|---:|---:|
-| A0 | 0.002 | 53.51% |
-| A5_soup_r1_r2 | 0.002 | 53.59% |
-| A7_mgold_ce | 0.0 | 53.68% |
-| A8_mgold_sm | 0.0 | 51.14% |
-| A2 (S=21) | 0.002 | 52.37% |
-| A3b (S=45) | 0.0 | 52.21% |
-| A1_r2_ts2 | 0.0 | 51.39% |
-
-One-sided search: R1 K16 vs r5 PURE **72.39%** (+15.07 pp over PURE); R1 PURE vs r5 K16 **33.91%** (r5 gains +23.41 pp, up to +29.71 pp on control archetypes).
-
-### `7200000..7200305`
-
-| Arm | K16 | PURE |
-|---|---|---|
-| `A1_r1` | **53.92%** [51.42, 56.42] (S1=60.62%, S2=47.22%, p=2.00e-3) | **56.45%** |
-| `arm1_cq` (`completed_q` ExIt, fresh EOTs, value_dropout=0.30) | **53.19%** [50.71, 55.66] | **57.64%** [55.32, 59.95] (+1.19 pp) |
-
-Despite record offline EOT BCE/AUC, the policy barely moved (`eval_ref_kl=0.00307`).
-
-Across both panels (612 seeds, 2,448 games), **A1_r1 won 54.13% at K16**. Ongoing work covers cross-model component attribution (policy / EOT / Turn0), deployment-matched collection with `passive_anchor.py` (`record=0, plan_reuse=1`), and unshackled `completed_q` ExIt.
-
 ## Repository
 
 | Path | Contents |
