@@ -8,6 +8,35 @@ HearthPilot 是面向《炉石传说》37.2.2 标准模式的离线决策研究�
 >
 > **演示视频**：[Bilibili 实战演示（BV1DnCiz2EYU）](https://www.bilibili.com/video/BV1DnCiz2EYU/)
 
+## 评测进展
+
+<p align="center">
+  <img alt="HearthPilot Elo 天梯进展图（GoldenPilot → v7 冠军）" src="docs/images/elo-ladder-zh.svg" />
+</p>
+
+| 对比 | 评测范围 | 胜率 |
+| --- | --- | --- |
+| **v5 vs 原始 GoldenPilot**（SoloStone 内置的启发式搜索机器人，无神经网络） | 37.0.2 补丁，共 1,000 局配对对局。5 套主测标准牌组各与 51 套牌组池进行 200 局先后手互换对局。 | **57.39%**，同 5 套牌组上的启发式 `GoldenPilot` 基线为 **51.06%**，净提升 **6.33 个百分点（+6.33 pp）**（约 **+44 Elo**）。 |
+| **v6 vs v5**（`v6` 神经网络搜索对 `v5 medium`） | 覆盖全部 51 套标准牌组，共 2,040 局配对对局，每套牌组 40 局先后手互换对局。 | **61.67%**（`1,258/2,040`），有效对局 **61.76%**，先手 **67.75%**、后手 **55.59%**（**+82.6 Elo** vs `v5`）。 |
+| **v6.1 vs 冻结 v6-3722** | 37.2.2 补丁，克苏恩德对 51 套标准牌组池。<br>1,600 局新种子配对对局（`r11b` + 有界先验 `λ=0.002`）。<br>400 局配对对局（`hearthpilot-r12a-eotv3-mild-18k`，`λ=0.002`）。 | **1,600 局**：**56.38%**（`902/1,600`），先手 **58.88%**、后手 **53.88%**。<br>**400 局**：**60.25%**（`241/400`），先手 **64.50%**、后手 **56.00%**。参考检查点 `hearthpilot-r12-eotv3-18k` 为 **58.00%**（`232/400`）。 |
+| **v7 (`S8`) vs 冻结 v6-3722**（异构双架构集成 `V62 + AutoStoneNet`） | 37.2.2 补丁，全部 18 套传说牌组，独立盲测集 `9600000..9600305`（306 种子 × 4 向交叉镜像 = **1,224 局**，0 错误，`include_privileged=0`，对手为冻结 `r5-3722 K16 M12`）。 | **62.09%**（`760/1,224`，95% CI `[59.68%, 64.50%]`，**+85.7 Elo** vs `v6` / 约 **+168 Elo** vs `v5` / 约 **+213 Elo** vs `GoldenPilot`）。镜像盘 **195W / 47L / 370T（4.15:1）**，**18/18 套牌组全部净胜**，漏斩免费伤害（MFD）**0.01% vs 1.12%**。 |
+
+在蛋战单牌组专项评测中，`v6 vs v5` 的胜率为 **81.25%**（`325/400`）。
+
+### v7 研究进展（S8 冠军）
+
+**`v7`（`S8` 冠军）模型权重已发布在 GitHub Releases（`V7`）。** 下载 `hearthpilot-v7-s8-checkpoints.zip` 与 `SHA256SUMS.txt`，校验 SHA-256 后解压到仓库根目录（生成 `checkpoints/v7/...`），即可配合本仓库的 `v7` C# 搜索/特征栈、[`exp/v62/`](exp/v62/)、[`exp/v62_value_lab/`](exp/v62_value_lab/) 与冻结评测清单 [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json) 直接运行。
+
+全部里程碑均在 [18 套传说牌组](exp/standard-decks-legend18.json) 上以相同种子四向交叉镜像对战冻结 `r5-3722 (K16 M12)`（`include_privileged=0`，0 错误）：
+
+| 里程碑 | 架构与搜索配置 | 评测范围 | 对冻结 `v6-3722` 胜率 | 相对 `v6` ΔElo | 相对 `GoldenPilot` 累计 Elo |
+| --- | --- | --- | ---: | ---: | ---: |
+| `v6.2.3 R1` | 纯文本 Transformer（`K16 M12`） | `7120` + `7200`（2,448 局） | 54.13% | +28.8 | +156 |
+| `v6.2.3 VP3` | 共享主干 Multi-World 价值头（`K16 M12`） | `7120`（1,224 局） | 55.64% | +39.4 | +166 |
+| `S4` | CardID Multi-World 集成 + `K48` 安全收尾 | `7120`（1,224 局） | 56.86% | +48.0 | +175 |
+| `S5` | 异构 `V62 + AutoStoneNet v3` 策略/价值集成 | `7120`（1,224 局） | 59.89% | +69.7 | +197 |
+| **`v7 (S8)`** | **双架构异构集成（`V62 + AutoStoneNet v3` 策略/EOT/Turn0）+ `K48 M20 EV10×16`** | **独立盲测 `9600`（1,224 局）** | **62.09%** `[59.68, 64.50]` | **+85.7** | **+213** |
+
 ## 架构
 
 ~~~mermaid
@@ -124,21 +153,6 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 
 测量有界先验时，两组均在上述对局命令中加入 `ev_rerank_top=4 gumbel_scale=0 eot_eval=neural`。第二组另加 `ev_prior_lambda=.002 opp_ev_prior_lambda=0`，并将输出改为 `out=data/paired-prior.jsonl`。执行 `python exp/eval_autostone.py --analyze-only data/paired-prior.jsonl --baseline data/paired.jsonl` 比较两组。
 
-## 评测进展
-
-<p align="center">
-  <img alt="HearthPilot Elo 天梯进展图（GoldenPilot → v7 冠军）" src="docs/images/elo-ladder-zh.svg" />
-</p>
-
-| 对比 | 评测范围 | 胜率 |
-| --- | --- | --- |
-| **v5 vs 原始 GoldenPilot**（SoloStone 内置的启发式搜索机器人，无神经网络） | 37.0.2 补丁，共 1,000 局配对对局。5 套主测标准牌组各与 51 套牌组池进行 200 局先后手互换对局。 | **57.39%**，同 5 套牌组上的启发式 `GoldenPilot` 基线为 **51.06%**，净提升 **6.33 个百分点（+6.33 pp）**（约 **+44 Elo**）。 |
-| **v6 vs v5**（`v6` 神经网络搜索对 `v5 medium`） | 覆盖全部 51 套标准牌组，共 2,040 局配对对局，每套牌组 40 局先后手互换对局。 | **61.67%**（`1,258/2,040`），有效对局 **61.76%**，先手 **67.75%**、后手 **55.59%**（**+82.6 Elo** vs `v5`）。 |
-| **v6.1 vs 冻结 v6-3722** | 37.2.2 补丁，克苏恩德对 51 套标准牌组池。<br>1,600 局新种子配对对局（`r11b` + 有界先验 `λ=0.002`）。<br>400 局配对对局（`hearthpilot-r12a-eotv3-mild-18k`，`λ=0.002`）。 | **1,600 局**：**56.38%**（`902/1,600`），先手 **58.88%**、后手 **53.88%**。<br>**400 局**：**60.25%**（`241/400`），先手 **64.50%**、后手 **56.00%**。参考检查点 `hearthpilot-r12-eotv3-18k` 为 **58.00%**（`232/400`）。 |
-| **v7 (`S8`) vs 冻结 v6-3722**（异构双架构集成 `V62 + AutoStoneNet`） | 37.2.2 补丁，全部 18 套传说牌组，独立盲测集 `9600000..9600305`（306 种子 × 4 向交叉镜像 = **1,224 局**，0 错误，`include_privileged=0`，对手为冻结 `r5-3722 K16 M12`）。 | **62.09%**（`760/1,224`，95% CI `[59.68%, 64.50%]`，**+85.7 Elo** vs `v6` / 约 **+168 Elo** vs `v5` / 约 **+213 Elo** vs `GoldenPilot`）。镜像盘 **195W / 47L / 370T（4.15:1）**，**18/18 套牌组全部净胜**，漏斩免费伤害（MFD）**0.01% vs 1.12%**。 |
-
-在蛋战单牌组专项评测中，`v6 vs v5` 的胜率为 **81.25%**（`325/400`）。
-
 ## 近期更新
 
 - 已合并 `v7`（`S8` 冠军）研究与工程栈：多世界估值实验室（[`exp/v62_value_lab/`](exp/v62_value_lab/)）、异构 `V62 + AutoStoneNet` 策略/EOT/SOT/Turn0 路由推理与去重（`exp/v62/gpu_server.py`、`exp/v62/goal60_eval.py`、`exp/v62/v7_baseline.json`）、安全回合收尾（`CompleteEndTurn`）与对手搜索参数完全隔离、无泄漏本方视角 2-Ply 搜索（`reply_mode=ev_reply_own_sot` / `ev_reply_crn`）、拼装（Assemble，四选一及前后半段角色分离 `comp_role_vocab=9`）/黑暗赐福（`DARK_GIFT_ENTITY`）/巴莎娜树人（`MEND_046`）离线特征与只读实时建议修复，以及 `client/menu_tracker.py` 的 `# Deck ID` 牌组去重。
@@ -147,20 +161,6 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 - 已修复 #3：`EndCurrentTaskList` 结算后，已就绪的 Discover、Choose 和 Mulligan 请求可绕过尚未关闭的 `BLOCK_START`。已补充回归测试。
 - 已修复 #8：防止 `DebugPrintEntityChoices()` 中回溯前的过期括号内 `cardId` 覆盖已更新的实体卡牌 ID。已补充回归测试。
 - #1（起手留牌先验 / Firestone）：`Turn0Samples` 已覆盖 Seat 1（4 张）和 Seat 2（5 张），搜索使用 `mull_draws=16`。B2 与 R1 的固定策略消融结果提示，更新策略时保护 `Turn0` 头可能带来约 +0.74 至 +1.06 个百分点的收益。
-
-## v7 研究进展（S8 冠军）
-
-**`v7`（`S8` 冠军）模型权重已发布在 GitHub Releases（`V7`）。** 下载 `hearthpilot-v7-s8-checkpoints.zip` 与 `SHA256SUMS.txt`，校验 SHA-256 后解压到仓库根目录（生成 `checkpoints/v7/...`），即可配合本仓库的 `v7` C# 搜索/特征栈、[`exp/v62/`](exp/v62/)、[`exp/v62_value_lab/`](exp/v62_value_lab/) 与冻结评测清单 [`exp/v62/v7_baseline.json`](exp/v62/v7_baseline.json) 直接运行。
-
-全部里程碑均在 [18 套传说牌组](exp/standard-decks-legend18.json) 上以相同种子四向交叉镜像对战冻结 `r5-3722 (K16 M12)`（`include_privileged=0`，0 错误）：
-
-| 里程碑 | 架构与搜索配置 | 评测范围 | 对冻结 `v6-3722` 胜率 | 相对 `v6` ΔElo | 相对 `GoldenPilot` 累计 Elo |
-| --- | --- | --- | ---: | ---: | ---: |
-| `v6.2.3 R1` | 纯文本 Transformer（`K16 M12`） | `7120` + `7200`（2,448 局） | 54.13% | +28.8 | +156 |
-| `v6.2.3 VP3` | 共享主干 Multi-World 价值头（`K16 M12`） | `7120`（1,224 局） | 55.64% | +39.4 | +166 |
-| `S4` | CardID Multi-World 集成 + `K48` 安全收尾 | `7120`（1,224 局） | 56.86% | +48.0 | +175 |
-| `S5` | 异构 `V62 + AutoStoneNet v3` 策略/价值集成 | `7120`（1,224 局） | 59.89% | +69.7 | +197 |
-| **`v7 (S8)`** | **双架构异构集成（`V62 + AutoStoneNet v3` 策略/EOT/Turn0）+ `K48 M20 EV10×16`** | **独立盲测 `9600`（1,224 局）** | **62.09%** `[59.68, 64.50]` | **+85.7** | **+213** |
 
 ## 目录
 
