@@ -2438,6 +2438,33 @@ internal static partial class TurnValueExperiment
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    private const string ZeeShaman = "随从萨（Zee）", MugShaman = "法术萨（Mug）";
+    private const string LegacyZee = "吉兆萨", LegacyMug = "法术萨";
+
+    // Old plan files are keyed by display name. Never infer a plan from the ambiguous bare label.
+    private static string LegacyPlanName(string label) => label switch
+    {
+        ZeeShaman => LegacyZee,
+        MugShaman => LegacyMug,
+        _ => null
+    };
+
+    private static ImportedDeck ResolveDeck(IReadOnlyDictionary<string, ImportedDeck> decks, string name)
+    {
+        if (name == null) return null;
+        if (decks.TryGetValue(name, out var exact)) return exact;
+        if (name == "随从萨" && (decks.ContainsKey(ZeeShaman) || decks.ContainsKey(MugShaman)))
+            throw new ArgumentException($"'随从萨' is ambiguous across legacy deck pools: standard-decks.json = Zee, " +
+                $"v3722/top50/legend18 = Mug. Specify '{ZeeShaman}' or '{MugShaman}'.");
+        return name switch
+        {
+            ClockMojibakeEgg => decks.GetValueOrDefault(ClockEgg),
+            LegacyZee => decks.GetValueOrDefault(ZeeShaman),
+            LegacyMug => decks.GetValueOrDefault(MugShaman),
+            _ => null
+        };
+    }
+
     private sealed class AutoRun
     {
         public readonly int Workers;
@@ -2511,15 +2538,15 @@ internal static partial class TurnValueExperiment
             return V7DeckPair(Decks, seed, DeckSchedule, primarySubset);
         }
 
-        private static int[] ReadPrimaryDecks(ImportedDeck[] decks, string selection)
+        internal static int[] ReadPrimaryDecks(ImportedDeck[] decks, string selection)
         {
             if (string.IsNullOrWhiteSpace(selection)) return null;
             string content = selection.StartsWith('@') ? File.ReadAllText(V7Path(selection[1..])) : selection;
             string[] names = content.TrimStart().StartsWith('[') ? JsonSerializer.Deserialize<string[]>(content)
                 : content.Split([',', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (names is not { Length: > 0 }) throw new ArgumentException("primary_decks contains no deck names.");
-            var subset = names.Select(name => Array.Find(decks, d => d.Label == name)
-                ?? (name == ClockMojibakeEgg ? Array.Find(decks, d => d.Label == ClockEgg) : null)
+            var byName = decks.ToDictionary(d => d.Label, StringComparer.Ordinal);
+            var subset = names.Select(name => ResolveDeck(byName, name)
                 ?? throw new ArgumentException($"Unknown primary_decks deck '{name}'. Use the exact deck label.")).ToArray();
             if (subset.Distinct().Count() != subset.Length)
                 throw new ArgumentException("primary_decks contains duplicate deck names.");

@@ -22,7 +22,53 @@ internal static partial class TurnValueExperiment
         const string fanatic = "BE_013t5", summonAbility = "BE_013t4";
         Assert(Cards.FromId(arcaneSeal).Cost == 5, "Arcane Seal should cost 5 Mana");
         VerifyChefDruid();
+        VerifyShamanDecks();
         VerifySmartRewindChoice();
+
+        void VerifyShamanDecks()
+        {
+            const string zee = "随从萨（Zee）", mug = "法术萨（Mug）";
+            foreach (string file in new[] { "standard-decks.json", "standard-decks-v3722.json",
+                "standard-decks-top50.json", "standard-decks-legend18.json" })
+            {
+                var decks = V7ReadDecks(V7Path(file), meta);
+                var indices = AutoRun.ReadPrimaryDecks(decks, "吉兆萨,法术萨");
+                var minions = decks[indices[0]];
+                var spells = decks[indices[1]];
+                Assert(minions.Label == zee && spells.Label == mug, $"{file}: incorrect legacy aliases");
+                var game = ImportedDeck.CreateGame(minions, spells, 260747, meta);
+                foreach (var player in new[] { game.Player1, game.Player2 })
+                    Assert(game.Process(ChooseTask.Mulligan(player, player.Choice.Choices.ToList())), $"{file}: mulligan failed");
+                game.MainBegin();
+                Assert(game.Player1.Hero.HeroPower.Card.Id == "JAIL_800hp2" && game.Player2.Hero.HeroPower.Card.Id == "JAIL_800hp1",
+                    $"{file}: expected Zee and Mug starting hero powers");
+                Reject("吉兆萨," + zee, "duplicate");
+                Reject("随从萨", zee, mug);
+                ImportedDeck[] custom = [minions, spells, spells with { Label = "随从萨" }, minions with { Label = "法术萨" }];
+                Assert(AutoRun.ReadPrimaryDecks(custom, "随从萨,法术萨").SequenceEqual(new[] { 2, 3 }),
+                    "Explicit custom deck labels must take precedence over legacy aliases");
+
+                void Reject(string selection, params string[] expected)
+                {
+                    try { AutoRun.ReadPrimaryDecks(decks, selection); }
+                    catch (ArgumentException error)
+                    {
+                        Assert(expected.All(part => error.Message.Contains(part, StringComparison.Ordinal)),
+                            $"{file}: unexpected error for '{selection}': {error.Message}");
+                        return;
+                    }
+                    throw new InvalidOperationException($"{file}: accepted '{selection}'");
+                }
+            }
+            var plans = new LlmPlanBundle();
+            plans.Decks["吉兆萨"] = new();
+            plans.Decks["随从萨"] = new();
+            Assert(plans.ForDeck(zee) == plans.Decks["吉兆萨"] && plans.ForDeck(mug) == null,
+                "Only unambiguous legacy plan keys may be reused");
+            plans.Decks[zee] = new();
+            Assert(plans.ForDeck(zee) == plans.Decks[zee], "Canonical plan must take precedence");
+            Console.WriteLine("advisor-live-smoke: Shaman starting powers and deck label resolution passed across four pools");
+        }
 
         void VerifyChefDruid()
         {
