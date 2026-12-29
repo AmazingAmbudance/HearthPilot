@@ -177,6 +177,7 @@ internal static partial class TurnValueExperiment
         VerifyDormantLiveSync();
         VerifyOverloadLiveSync();
         VerifyUnknownDeadMinions();
+        VerifyYshaarjOwnCost();
         VerifyUnknownHandMinionFallback();
         VerifyFelwoodTreantLiveProgress();
         VerifyCthunLiveProgress();
@@ -1235,6 +1236,31 @@ internal static partial class TurnValueExperiment
                     new LiveBoardEntityDto { EntityId = id, CardId = crocolisk, Attack = 2, Health = 3 }).ToArray();
                 return fixture;
             }
+        }
+
+        void VerifyYshaarjOwnCost()
+        {
+            // Only Mana spent before Y'Shaarj counts; its own 9 must not complete the requirement.
+            const string golem = "CS2_186";
+            foreach (var (minions, spent, immune) in new[]
+            {
+                (new[] { golem, golem, golem }, 21, false),
+                (new[] { golem, golem, golem, yeti, yeti }, 29, false),
+                (new[] { golem, golem, golem, golem, crocolisk }, 30, true)
+            })
+            {
+                var game = Build(Request("WARRIOR", [.. minions.Select((id, i) => Hand(id, 100 + i)), Hand(titanBane, 200)]));
+                foreach (var id in minions)
+                {
+                    game.Player1.UsedMana = 0;
+                    Play(game, game.Player1.HandZone.First(c => c.Card.Id == id).Id);
+                }
+                game.Player1.UsedMana = 0;
+                Play(game, game.Player1.HandZone.Single(c => c.Card.Id == titanBane).Id);
+                Assert(game.Player1.BoardZone.Single(m => m.Card.Id == titanBane).IsImmune == immune,
+                    $"Y'Shaarj after {spent} Mana should {(immune ? "" : "not ")}be Immune");
+            }
+            Console.WriteLine("advisor-live-smoke: Y'Shaarj own-Cost exclusion passed");
         }
 
         Game Build(AdvisorRequest request)
