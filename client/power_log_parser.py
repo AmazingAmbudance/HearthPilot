@@ -1072,6 +1072,7 @@ class PowerLogTracker:
                     elif tag == "POWERED_UP" and e.card_id == "BE_559" and e.itag("CONTROLLER") == self.local_player_id and _to_int(val) == 1:
                         self.own_gained_armor_this_turn = True
                 if tag in ("ZONE", "CONTROLLER", "DAMAGE", "ARMOR", "RESOURCES_USED", "RESOURCES", "TEMP_RESOURCES", "CURRENT_PLAYER", "STEP", "EXHAUSTED", "NUM_ATTACKS_THIS_TURN", "ATK", "HEALTH", "COST", "QUEST_PROGRESS", "LOCATION_ACTION_COOLDOWN", "DURABILITY", "DIVINE_SHIELD", "TAUNT", "FROZEN", "DORMANT", "TAG_SCRIPT_DATA_NUM_1", "451", "TAG_SCRIPT_DATA_ENT_1", "LITERALLY_UNPLAYABLE",
+                           "SCORE_VALUE_1", "SCORE_VALUE_2", "452", "DORMANT_AWAKEN_CONDITION_ENCHANT", "1512",
                            "CANT_PLAY", "UNPLAYABLE_VISUALS", "CANT_ATTACK", "PREPARE", "PREPARING",
                            "PREPARED", "TRADEABLE", "DECK_ACTION_COST", "ATTACHED", "NUM_TURNS_IN_PLAY",
                            "ATTACKABLE_BY_RUSH", "JUST_PLAYED", "POWERED_UP",
@@ -1292,9 +1293,15 @@ class PowerLogTracker:
             if (not other.card_id or other.tag("CARDTYPE") != "ENCHANTMENT"
                     or other.tag("ZONE") != "PLAY" or other.itag("ATTACHED") != entity.id):
                 continue
-            if other.card_id not in {"JAIL_850e", "JAIL_997e3"} and other.itag("DORMANT") != 1:
+            if not (other.card_id in {"JAIL_850e", "JAIL_997e3"} or other.itag("DORMANT") == 1
+                    or other.itag("DORMANT_AWAKEN_CONDITION_ENCHANT") == 1 or other.itag("1512") == 1):
                 continue
-            timer = max(other.itag("TAG_SCRIPT_DATA_NUM_1"), other.itag("451"), other.itag("DORMANT"))
+            total = max(other.itag("SCORE_VALUE_1"), other.itag("451"))
+            elapsed = max(other.itag("SCORE_VALUE_2"), other.itag("452"))
+            if total > 0:
+                timer = max(0, total - elapsed)
+            else:
+                timer = max(other.itag("TAG_SCRIPT_DATA_NUM_1"), other.itag("DORMANT"))
             turns = max(turns, timer)
         return turns
 
@@ -2165,12 +2172,12 @@ class PowerLogTracker:
             tuple((m["cardId"], m["attack"], m["health"] - m["damage"], m["exhausted"],
                    min(2, m["numTurnsInPlay"]), m["attacksThisTurn"],
                    m.get("oldGodActivationsThisTurn", 0), tuple(m.get("usedAbilities", ())),
-                   m["frozen"], m["cantAttack"], m["dormant"], m["cooldown"],
+                   m["frozen"], m["cantAttack"], m["dormant"], m["dormantTurns"], m["cooldown"],
                    m["playedByOpponentLastTurn"], m["modularPart1"], m["modularPart2"],
                    m["assembleFirstHalfDbfId"], m["assembleSecondHalfDbfId"],
                    tuple(m.get("enchantments", ()))) for m in req["ownBoard"]),
             tuple((m["cardId"], m["attack"], m["health"] - m["damage"], m["taunt"], m["divineShield"],
-                   m["stealth"], m["dormant"], m["cantAttack"],
+                   m["stealth"], m["dormant"], m["dormantTurns"], m["cantAttack"],
                    m["playedByOpponentLastTurn"], m["modularPart1"], m["modularPart2"],
                    m["assembleFirstHalfDbfId"], m["assembleSecondHalfDbfId"],
                    tuple(m.get("enchantments", ()))) for m in req["enemyBoard"]),
