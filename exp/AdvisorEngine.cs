@@ -1151,7 +1151,9 @@ internal static partial class TurnValueExperiment
     private static void RestoreLiveMinion(Game game, Minion m, LiveBoardEntityDto b)
     {
         // The live snapshot already includes active auras. Leave their deltas in the engine.
-        bool hasDormantStatEnchant = b.Dormant > 0 && !b.Silenced && (b.Enchantments ?? Array.Empty<string>())
+        bool dormantUnsilenced = b.Dormant > 0 && !b.Silenced;
+        bool nativeDormantUnsilenced = dormantUnsilenced && m.Card.Dormant != null;
+        bool hasDormantStatEnchant = dormantUnsilenced && (b.Enchantments ?? Array.Empty<string>())
             .Select(TryCard)
             .Any(card => IsPureStatEnchantment(card) && b.Attack == m.Card.ATK && b.Health == m.Card.Health);
         if (!hasDormantStatEnchant)
@@ -1160,22 +1162,25 @@ internal static partial class TurnValueExperiment
             m.BaseHealth = Math.Max(1, b.Health) - (m.AuraEffects?.Health ?? 0);
         }
         m.Damage = Math.Max(0, b.Damage);
-        m[GameTag.TAUNT] = b.Taunt ? 1 : 0;
-        m[GameTag.DIVINE_SHIELD] = b.DivineShield ? 1 : 0;
+        // Retail hides active keywords during dormancy. A previously awake minion
+        // may already have spent its Shield, Stealth or Reborn before going to sleep.
+        bool elusive = b.Elusive || (dormantUnsilenced && m.Card.CantBeTargetedBySpells);
+        m[GameTag.TAUNT] = b.Taunt || (dormantUnsilenced && m.Card.Taunt) ? 1 : 0;
+        m[GameTag.DIVINE_SHIELD] = b.DivineShield || (nativeDormantUnsilenced && m.Card.DivineShield) ? 1 : 0;
         m[GameTag.FROZEN] = b.Frozen ? 1 : 0;
         if (b.CantAttack) m[GameTag.CANT_ATTACK] = 1;
-        m[GameTag.STEALTH] = b.Stealth ? 1 : 0;
+        m[GameTag.STEALTH] = b.Stealth || (nativeDormantUnsilenced && m.Card.Stealth) ? 1 : 0;
         m[GameTag.IMMUNE] = b.Immune ? 1 : 0;
         m[GameTag.SILENCED] = b.Silenced ? 1 : 0;
-        m[GameTag.REBORN] = b.Reborn ? 1 : 0;
-        m[GameTag.RUSH] = b.Rush ? 1 : 0;
-        m[GameTag.CHARGE] = b.Charge ? 1 : 0;
-        m[GameTag.WINDFURY] = b.Windfury ? 1 : 0;
-        m[GameTag.LIFESTEAL] = b.Lifesteal ? 1 : 0;
-        m[GameTag.POISONOUS] = b.Poisonous ? 1 : 0;
-        m[GameTag.CANT_BE_TARGETED_BY_SPELLS] = b.Elusive ? 1 : 0;
-        m[GameTag.CANT_BE_TARGETED_BY_HERO_POWERS] = b.Elusive ? 1 : 0;
-        m[GameTag.SPELLPOWER] = Math.Max(0, b.SpellPower);
+        m[GameTag.REBORN] = b.Reborn || (nativeDormantUnsilenced && m.Card[GameTag.REBORN] > 0) ? 1 : 0;
+        m[GameTag.RUSH] = b.Rush || (dormantUnsilenced && m.Card.Rush) ? 1 : 0;
+        m[GameTag.CHARGE] = b.Charge || (dormantUnsilenced && m.Card.Charge) ? 1 : 0;
+        m[GameTag.WINDFURY] = b.Windfury || (dormantUnsilenced && m.Card.Windfury) ? 1 : 0;
+        m[GameTag.LIFESTEAL] = b.Lifesteal || (dormantUnsilenced && m.Card.LifeSteal) ? 1 : 0;
+        m[GameTag.POISONOUS] = b.Poisonous || (dormantUnsilenced && m.Card.Poisonous) ? 1 : 0;
+        m[GameTag.CANT_BE_TARGETED_BY_SPELLS] = elusive ? 1 : 0;
+        m[GameTag.CANT_BE_TARGETED_BY_HERO_POWERS] = elusive ? 1 : 0;
+        m[GameTag.SPELLPOWER] = Math.Max(b.SpellPower, dormantUnsilenced ? m.Card.SpellPower : 0);
         if (b.ScriptData1 != 0) m[GameTag.TAG_SCRIPT_DATA_NUM_1] = b.ScriptData1;
         if (b.ScriptData2 > 0) m[GameTag.TAG_SCRIPT_DATA_NUM_2] = b.ScriptData2;
         if (b.Dormant <= 0 && (!DormantRules.HasState(m) || !m.IsDormant))

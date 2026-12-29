@@ -175,6 +175,7 @@ internal static partial class TurnValueExperiment
         VerifyEctoplasmLiveSync();
         VerifyCthunDruid();
         VerifyDormantLiveSync();
+        VerifyDoomsayerTurnStart();
         VerifyOverloadLiveSync();
         VerifyUnknownDeadMinions();
         VerifyYshaarjOwnCost();
@@ -720,6 +721,28 @@ internal static partial class TurnValueExperiment
             Console.WriteLine("advisor-live-smoke: target choice damage pipeline passed");
         }
 
+        void VerifyDoomsayerTurnStart()
+        {
+            var request = Request("MAGE", []);
+            request.OwnBoard = [new LiveBoardEntityDto { EntityId = 620, CardId = yeti, Attack = 4, Health = 5 }];
+            request.EnemyBoard = [
+                new LiveBoardEntityDto { EntityId = 621, CardId = "CORE_NEW1_021", Attack = 0, Health = 7 },
+                new LiveBoardEntityDto { EntityId = 622, CardId = crocolisk, Attack = 2, Health = 3 }
+            ];
+            var game = Build(request);
+            var fair = FairBotState.CreateTemplate(game, game.Player1.PlayerId, DeckStyle.Control, new FairOptions())
+                .Instantiate(17);
+            var reply = fair.ForReplyEndTurn().FingerprintGame;
+            Assert(game.Player1.BoardZone.Count == 1 && game.Player2.BoardZone.Count == 2,
+                "reply simulation changed the live Doomsayer board");
+            Assert(game.Process(EndTurnTask.Any(game.Player1)), "could not end turn before Doomsayer");
+            foreach (var after in new[] { game, reply })
+                Assert(after.CurrentPlayer == after.Player2 && after.Player1.BoardZone.Count == 0
+                    && after.Player2.BoardZone.Count == 0,
+                    $"Doomsayer left {after.Player1.BoardZone.Count}/{after.Player2.BoardZone.Count} minions at turn start");
+            Console.WriteLine("advisor-live-smoke: Doomsayer cleared both boards on direct and fair reply turns");
+        }
+
         void VerifyDormantLiveSync()
         {
             var request = Request("DRUID", []);
@@ -764,6 +787,7 @@ internal static partial class TurnValueExperiment
                 new LiveBoardEntityDto {
                     EntityId = 612, CardId = "EDR_840t2", Attack = 4, Health = 2,
                     Dormant = 1, DormantTurns = 1, Exhausted = true, NumTurnsInPlay = 3,
+                    Taunt = false, Lifesteal = false,
                     Enchantments = ["EDR_840t2e1"]
                 }
             ];
@@ -786,6 +810,35 @@ internal static partial class TurnValueExperiment
             serpent = nativeGame.Player2.BoardZone.Single(card => card.Card.Id == "EDR_840t2");
             Assert(!serpent.IsDormant && !serpent.Untouchable,
                 "sleeping Dreadseed Serpent did not awaken after its 1 remaining turn");
+            Assert(serpent.HasTaunt && serpent.HasLifeSteal, "awakened Serpent lost Taunt or Lifesteal");
+
+            foreach (bool silenced in new[] { false, true })
+            {
+                var mage = Request("MAGE", [Hand("CS2_029")], [yeti]);
+                mage.OwnHero.CardId = "HERO_08";
+                mage.OwnHero.HeroPowerId = "CS2_034";
+                mage.EnemyBoard = [new LiveBoardEntityDto {
+                    EntityId = 613, CardId = "EDR_840t1", Attack = 3, Health = 3,
+                    Dormant = 1, DormantTurns = 1, Elusive = false, Silenced = silenced
+                }];
+                var duel = Build(mage);
+                var target = duel.Player2.BoardZone.Single();
+                Assert(target.IsDormant && target.Untouchable, "live Crow should start dormant");
+                Assert(duel.Process(EndTurnTask.Any(duel.Player1)) && !target.IsDormant && !target.Untouchable
+                    && duel.Process(EndTurnTask.Any(duel.Player2)) && duel.CurrentPlayer == duel.Player1,
+                    $"Crow did not awaken on the enemy turn (silenced={silenced})");
+                Assert(target.CantBeTargetedBySpells == !silenced && target.CantBeTargetedByHeroPowers == !silenced,
+                    $"incorrect Elusive after Crow awakened (silenced={silenced})");
+                var options = duel.Player1.Options().ToArray();
+                foreach (var action in new[] { PlayerTaskType.PLAY_CARD, PlayerTaskType.HERO_POWER })
+                {
+                    var targets = options.Where(task => task.PlayerTaskType == action
+                        && (action == PlayerTaskType.HERO_POWER || task.Source.Card.Id == "CS2_029"))
+                        .Select(task => task.Target).ToArray();
+                    Assert(targets.Contains(duel.Player2.Hero), $"{action} has no legal enemy hero target");
+                    Assert(targets.Contains(target) == silenced, $"{action} target mismatch for Crow (silenced={silenced})");
+                }
+            }
         }
 
         void VerifyOverloadLiveSync()
