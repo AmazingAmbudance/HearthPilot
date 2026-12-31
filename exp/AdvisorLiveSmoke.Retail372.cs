@@ -22,7 +22,53 @@ internal static partial class TurnValueExperiment
         const string fanatic = "BE_013t5", summonAbility = "BE_013t4";
         Assert(Cards.FromId(arcaneSeal).Cost == 5, "Arcane Seal should cost 5 Mana");
         VerifyChefDruid();
+        VerifyShamanDecks();
         VerifySmartRewindChoice();
+
+        void VerifyShamanDecks()
+        {
+            const string zee = "随从萨（Zee）", mug = "法术萨（Mug）";
+            foreach (string file in new[] { "standard-decks.json", "standard-decks-v3722.json",
+                "standard-decks-top50.json", "standard-decks-legend18.json" })
+            {
+                var decks = V7ReadDecks(V7Path(file), meta);
+                var indices = AutoRun.ReadPrimaryDecks(decks, "吉兆萨,法术萨");
+                var minions = decks[indices[0]];
+                var spells = decks[indices[1]];
+                Assert(minions.Label == zee && spells.Label == mug, $"{file}: incorrect legacy aliases");
+                var game = ImportedDeck.CreateGame(minions, spells, 260747, meta);
+                foreach (var player in new[] { game.Player1, game.Player2 })
+                    Assert(game.Process(ChooseTask.Mulligan(player, player.Choice.Choices.ToList())), $"{file}: mulligan failed");
+                game.MainBegin();
+                Assert(game.Player1.Hero.HeroPower.Card.Id == "JAIL_800hp2" && game.Player2.Hero.HeroPower.Card.Id == "JAIL_800hp1",
+                    $"{file}: expected Zee and Mug starting hero powers");
+                Reject("吉兆萨," + zee, "duplicate");
+                Reject("随从萨", zee, mug);
+                ImportedDeck[] custom = [minions, spells, spells with { Label = "随从萨" }, minions with { Label = "法术萨" }];
+                Assert(AutoRun.ReadPrimaryDecks(custom, "随从萨,法术萨").SequenceEqual(new[] { 2, 3 }),
+                    "Explicit custom deck labels must take precedence over legacy aliases");
+
+                void Reject(string selection, params string[] expected)
+                {
+                    try { AutoRun.ReadPrimaryDecks(decks, selection); }
+                    catch (ArgumentException error)
+                    {
+                        Assert(expected.All(part => error.Message.Contains(part, StringComparison.Ordinal)),
+                            $"{file}: unexpected error for '{selection}': {error.Message}");
+                        return;
+                    }
+                    throw new InvalidOperationException($"{file}: accepted '{selection}'");
+                }
+            }
+            var plans = new LlmPlanBundle();
+            plans.Decks["吉兆萨"] = new();
+            plans.Decks["随从萨"] = new();
+            Assert(plans.ForDeck(zee) == plans.Decks["吉兆萨"] && plans.ForDeck(mug) == null,
+                "Only unambiguous legacy plan keys may be reused");
+            plans.Decks[zee] = new();
+            Assert(plans.ForDeck(zee) == plans.Decks[zee], "Canonical plan must take precedence");
+            Console.WriteLine("advisor-live-smoke: Shaman starting powers and deck label resolution passed across four pools");
+        }
 
         void VerifyChefDruid()
         {
@@ -129,7 +175,10 @@ internal static partial class TurnValueExperiment
         VerifyEctoplasmLiveSync();
         VerifyCthunDruid();
         VerifyDormantLiveSync();
+        VerifyDoomsayerTurnStart();
+        VerifyOverloadLiveSync();
         VerifyUnknownDeadMinions();
+        VerifyYshaarjOwnCost();
         VerifyUnknownHandMinionFallback();
         VerifyFelwoodTreantLiveProgress();
         VerifyCthunLiveProgress();
@@ -139,6 +188,74 @@ internal static partial class TurnValueExperiment
         VerifyHandManaLiveProgress();
         VerifyGlobalLiveProgress();
         VerifyTargetChoiceSimulation();
+        VerifyAdaptChoiceSimulation();
+        VerifySilencedLiveSync();
+
+        void VerifyAdaptChoiceSimulation()
+        {
+            const string source = "TLC_246";
+            var request = Request("PRIEST", []);
+            var minion = new LiveBoardEntityDto { EntityId = 201, CardId = source, Attack = 2, Health = 4 };
+            request.OwnBoard = [new() { EntityId = 200, CardId = source }, minion];
+            request.ChoiceSource = source;
+            request.ChoiceSourceEntityId = minion.EntityId;
+            request.ChoiceType = "GENERAL";
+            var options = request.ChoiceOptions = [Hand("UNG_999t3", 301), Hand("UNG_999t4", 302),
+                Hand("UNG_999t5", 303), Hand("UNG_999t7", 304)];
+            Assert(TryResolveAdaptChoice(request.OwnBoard, request, options, out var resolved) && resolved == minion,
+                "Adapt did not resolve the source by entity ID");
+            request.ChoiceSourceEntityId = 0;
+            Assert(!TryResolveAdaptChoice(request.OwnBoard, request, options, out _),
+                "Adapt accepted an ambiguous source card ID");
+            request.OwnBoard = [minion];
+            Assert(TryResolveAdaptChoice(request.OwnBoard, request, options, out resolved) && resolved == minion,
+                "Adapt did not resolve the unique source by card ID");
+
+            Minion Adapt(int index)
+            {
+                var warnings = new List<string>();
+                var game = BuildAdaptChoiceSnapshot(request, minion, options[index], meta, warnings);
+                Assert(warnings.Count == 0 && game.Player1.HandZone.Count == 0,
+                    $"Adapt {options[index].CardId} changed the hand or produced warnings: {string.Join("; ", warnings)}");
+                return game.Player1.BoardZone.Single();
+            }
+
+            Assert(Adapt(0) is { AttackDamage: 5, Health: 4 }, "Adapt did not grant +3 Attack");
+            Assert(Adapt(1) is { AttackDamage: 2, Health: 7 }, "Adapt did not grant +3 Health");
+            Assert(Adapt(2).CantBeTargetedBySpells, "Adapt did not grant Elusive");
+            Assert(Adapt(3).HasWindfury, "Adapt did not grant Windfury");
+            minion.Elusive = true;
+            Assert(Adapt(2) is { AttackDamage: 2, Health: 4, CantBeTargetedBySpells: true, HasWindfury: false },
+                "Reapplying Elusive changed the minion");
+            minion.Elusive = false;
+
+            // At five health, +3 Attack is exact lethal while two Windfury attacks fall short.
+            request.EnemyHero.Damage = 25;
+            int calls = 0;
+            AutoState[] samples = [];
+            var result = AutoAdvisorChoose(request, meta, null, null, new BrainOptions(), (states, _) =>
+            {
+                calls++;
+                samples = states;
+                return [0f, 1f, 0f, 0f];
+            }, "smoke", 500, System.Diagnostics.Stopwatch.StartNew());
+            Assert(calls == 1 && samples.Length == 4 && samples.All(s => s.Tokens.All(t => t.Zone != 3)),
+                "Adapt added hand tokens or evaluated the wrong number of samples");
+            for (int i = 0; i < samples.Length; i++)
+            {
+                var token = samples[i].Tokens.Single(t => t.Zone == 4 && t.CardId == source);
+                Assert(token.CompIds?.Contains(options[i].CardId + "e") == true,
+                    $"Adapt did not encode the {options[i].CardId} enchantment on the source");
+            }
+            var response = System.Text.Json.JsonSerializer.SerializeToElement(result);
+            var ranked = response.GetProperty("options");
+            Assert(ranked[0].GetProperty("cardId").GetString() == "UNG_999t3" &&
+                ranked[0].GetProperty("recommended").GetBoolean() && ranked[0].GetProperty("lethal").GetBoolean() &&
+                ranked.EnumerateArray().Count(o => o.GetProperty("lethal").GetBoolean()) == 1 &&
+                ranked[1].GetProperty("score").GetDouble() == 1,
+                $"Adapt did not prioritize exact lethal over the higher evaluation: {response}");
+            Console.WriteLine("advisor-live-smoke: Adapt choice snapshots and exact lethal passed");
+        }
 
         void VerifyAmirdrassilLiveUses()
         {
@@ -478,6 +595,22 @@ internal static partial class TurnValueExperiment
             EncodeAutoState(state.FingerprintGame, state.FingerprintGame.Player1, state.Facts, [], new double[12],
                 0, out _, cache: cache);
 
+        void VerifySilencedLiveSync()
+        {
+            foreach (bool silenced in new[] { false, true })
+            {
+                // Taunt here stands for a keyword gained after the silence.
+                var request = Request("DRUID", []);
+                request.OwnBoard = [new LiveBoardEntityDto {
+                    EntityId = 611, CardId = "DINO_410", Attack = 0, Health = 3, Taunt = true, Silenced = silenced }];
+                var egg = Build(request).Player1.BoardZone.Single();
+                Assert(egg.IsSilenced == silenced && egg.HasDeathrattle == !silenced,
+                    $"live egg has the wrong deathrattle state (silenced={silenced})");
+                Assert(egg.HasTaunt && egg.AttackDamage == 0 && egg.Health == 3,
+                    $"live egg lost its live stats or keywords (silenced={silenced})");
+            }
+        }
+
         void VerifyUnknownDeadMinions()
         {
             var request = Request("MAGE", []);
@@ -588,6 +721,28 @@ internal static partial class TurnValueExperiment
             Console.WriteLine("advisor-live-smoke: target choice damage pipeline passed");
         }
 
+        void VerifyDoomsayerTurnStart()
+        {
+            var request = Request("MAGE", []);
+            request.OwnBoard = [new LiveBoardEntityDto { EntityId = 620, CardId = yeti, Attack = 4, Health = 5 }];
+            request.EnemyBoard = [
+                new LiveBoardEntityDto { EntityId = 621, CardId = "CORE_NEW1_021", Attack = 0, Health = 7 },
+                new LiveBoardEntityDto { EntityId = 622, CardId = crocolisk, Attack = 2, Health = 3 }
+            ];
+            var game = Build(request);
+            var fair = FairBotState.CreateTemplate(game, game.Player1.PlayerId, DeckStyle.Control, new FairOptions())
+                .Instantiate(17);
+            var reply = fair.ForReplyEndTurn().FingerprintGame;
+            Assert(game.Player1.BoardZone.Count == 1 && game.Player2.BoardZone.Count == 2,
+                "reply simulation changed the live Doomsayer board");
+            Assert(game.Process(EndTurnTask.Any(game.Player1)), "could not end turn before Doomsayer");
+            foreach (var after in new[] { game, reply })
+                Assert(after.CurrentPlayer == after.Player2 && after.Player1.BoardZone.Count == 0
+                    && after.Player2.BoardZone.Count == 0,
+                    $"Doomsayer left {after.Player1.BoardZone.Count}/{after.Player2.BoardZone.Count} minions at turn start");
+            Console.WriteLine("advisor-live-smoke: Doomsayer cleared both boards on direct and fair reply turns");
+        }
+
         void VerifyDormantLiveSync()
         {
             var request = Request("DRUID", []);
@@ -632,6 +787,7 @@ internal static partial class TurnValueExperiment
                 new LiveBoardEntityDto {
                     EntityId = 612, CardId = "EDR_840t2", Attack = 4, Health = 2,
                     Dormant = 1, DormantTurns = 1, Exhausted = true, NumTurnsInPlay = 3,
+                    Taunt = false, Lifesteal = false,
                     Enchantments = ["EDR_840t2e1"]
                 }
             ];
@@ -654,6 +810,47 @@ internal static partial class TurnValueExperiment
             serpent = nativeGame.Player2.BoardZone.Single(card => card.Card.Id == "EDR_840t2");
             Assert(!serpent.IsDormant && !serpent.Untouchable,
                 "sleeping Dreadseed Serpent did not awaken after its 1 remaining turn");
+            Assert(serpent.HasTaunt && serpent.HasLifeSteal, "awakened Serpent lost Taunt or Lifesteal");
+
+            foreach (bool silenced in new[] { false, true })
+            {
+                var mage = Request("MAGE", [Hand("CS2_029")], [yeti]);
+                mage.OwnHero.CardId = "HERO_08";
+                mage.OwnHero.HeroPowerId = "CS2_034";
+                mage.EnemyBoard = [new LiveBoardEntityDto {
+                    EntityId = 613, CardId = "EDR_840t1", Attack = 3, Health = 3,
+                    Dormant = 1, DormantTurns = 1, Elusive = false, Silenced = silenced
+                }];
+                var duel = Build(mage);
+                var target = duel.Player2.BoardZone.Single();
+                Assert(target.IsDormant && target.Untouchable, "live Crow should start dormant");
+                Assert(duel.Process(EndTurnTask.Any(duel.Player1)) && !target.IsDormant && !target.Untouchable
+                    && duel.Process(EndTurnTask.Any(duel.Player2)) && duel.CurrentPlayer == duel.Player1,
+                    $"Crow did not awaken on the enemy turn (silenced={silenced})");
+                Assert(target.CantBeTargetedBySpells == !silenced && target.CantBeTargetedByHeroPowers == !silenced,
+                    $"incorrect Elusive after Crow awakened (silenced={silenced})");
+                var options = duel.Player1.Options().ToArray();
+                foreach (var action in new[] { PlayerTaskType.PLAY_CARD, PlayerTaskType.HERO_POWER })
+                {
+                    var targets = options.Where(task => task.PlayerTaskType == action
+                        && (action == PlayerTaskType.HERO_POWER || task.Source.Card.Id == "CS2_029"))
+                        .Select(task => task.Target).ToArray();
+                    Assert(targets.Contains(duel.Player2.Hero), $"{action} has no legal enemy hero target");
+                    Assert(targets.Contains(target) == silenced, $"{action} target mismatch for Crow (silenced={silenced})");
+                }
+            }
+        }
+
+        void VerifyOverloadLiveSync()
+        {
+            // The client counts overloaded crystals in RESOURCES_USED as well as OVERLOAD_LOCKED.
+            var request = Request("SHAMAN", []);
+            request.OwnHero.BaseMana = 5;
+            request.OwnHero.UsedMana = 4;
+            request.OwnHero.OverloadLocked = 1;
+            var game = Build(request);
+            Assert(game.Player1.RemainingMana == 1 && game.Player1.OverloadLocked == 1,
+                $"overload was charged twice ({game.Player1.RemainingMana} mana left instead of 1)");
         }
 
         void VerifyStoredTreantAndOldGodAlias()
@@ -1092,6 +1289,31 @@ internal static partial class TurnValueExperiment
                     new LiveBoardEntityDto { EntityId = id, CardId = crocolisk, Attack = 2, Health = 3 }).ToArray();
                 return fixture;
             }
+        }
+
+        void VerifyYshaarjOwnCost()
+        {
+            // Only Mana spent before Y'Shaarj counts; its own 9 must not complete the requirement.
+            const string golem = "CS2_186";
+            foreach (var (minions, spent, immune) in new[]
+            {
+                (new[] { golem, golem, golem }, 21, false),
+                (new[] { golem, golem, golem, yeti, yeti }, 29, false),
+                (new[] { golem, golem, golem, golem, crocolisk }, 30, true)
+            })
+            {
+                var game = Build(Request("WARRIOR", [.. minions.Select((id, i) => Hand(id, 100 + i)), Hand(titanBane, 200)]));
+                foreach (var id in minions)
+                {
+                    game.Player1.UsedMana = 0;
+                    Play(game, game.Player1.HandZone.First(c => c.Card.Id == id).Id);
+                }
+                game.Player1.UsedMana = 0;
+                Play(game, game.Player1.HandZone.Single(c => c.Card.Id == titanBane).Id);
+                Assert(game.Player1.BoardZone.Single(m => m.Card.Id == titanBane).IsImmune == immune,
+                    $"Y'Shaarj after {spent} Mana should {(immune ? "" : "not ")}be Immune");
+            }
+            Console.WriteLine("advisor-live-smoke: Y'Shaarj own-Cost exclusion passed");
         }
 
         Game Build(AdvisorRequest request)
