@@ -420,7 +420,7 @@ if (args.Length == 2 && args[0] == "--snapshot-child")
 
 if (args.Contains("--snapshot-only"))
 {
-    const string expectedFingerprint = "db2b/t5GFZtwxX4HPU58eBfvzjygOUuR7sQO9UKMC1M=";
+    const string expectedFingerprint = "Co4DDtgD9UrX2mxAvxdOmUvNOoOR6xvOz2Kmwk8uMp8=";
     var fingerprint = SabberStoneCore.Model.Snapshots.SnapshotSchema.Fingerprint;
     if (fingerprint != expectedFingerprint) throw new InvalidOperationException($"Snapshot schema fingerprint changed: {fingerprint}");
     Console.WriteLine($"SnapshotSchema.Fingerprint = {fingerprint}");

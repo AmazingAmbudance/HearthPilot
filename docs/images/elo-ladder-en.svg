@@ -1,82 +1,100 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650" role="img" aria-labelledby="title desc">
   <title id="title">HearthPilot Elo Ladder</title>
-  <desc id="desc">Elo relative to GoldenPilot: GoldenPilot 0, v5 +44, v6 +127, v6.2.3 R1 +156, v6.2.3 VP3 +166, S4 +175, S5 +197, and v7 (S8) +213. Approximate 95% confidence intervals: v6 112 to 143, S5 179 to 215, and v7 195 to 231. The green dashed line estimates average Legend opponent strength from 106 clean post-v7 games: +182 Elo (95% CI +115 to +248), or roughly +155 to +170 Elo after adjustment.</desc>
-  <rect width="1200" height="620" fill="#141619"/>
-
-  <g font-family="Segoe UI, Arial, sans-serif">
-    <g>
-      <text x="60" y="87" fill="#F3F5F7" font-size="43" font-weight="700">HearthPilot Elo Ladder</text>
-      <text x="62" y="117" fill="#ADB4BD" font-size="18">Elo relative to GoldenPilot</text>
-      <text x="1029" y="85" text-anchor="end" fill="#F1C777" font-size="30" font-weight="700">+85.7 Elo</text>
-      <text x="1140" y="85" text-anchor="end" fill="#C1C7CE" font-size="17">v7 vs v6</text>
-    </g>
-
-    <!-- Plot scale: y = 483 - 1.3 * Elo; versions are spaced 136 units apart. -->
-    <g fill="none" stroke="#282C31" stroke-width="1">
-      <path d="M95 158H1140 M95 223H1140 M95 288H1140 M95 353H1140 M95 418H1140"/>
-      <path d="M95 483H1140" stroke="#373C43"/>
-    </g>
-
-    <g fill="#6FD4A8">
-      <!-- Keep the +166 value legible where the reference line crosses it. -->
-      <clipPath id="legend-line">
-        <path d="M95 244H650V249H95Z M699 244H1140V249H699Z"/>
-      </clipPath>
-      <path d="M95 246.4H1140" stroke="#6FD4A8" stroke-width="1.5" stroke-dasharray="6 5" stroke-opacity="0.82" clip-path="url(#legend-line)"/>
-      <path d="M104 333.5V160.6 M100 333.5H108 M100 160.6H108" stroke="#6FD4A8" stroke-width="1.4" stroke-opacity="0.55"/>
-      <circle cx="104" cy="246.4" r="3.5" fill="#6FD4A8"/>
-      <text x="116" y="236" text-anchor="start" fill="#6FD4A8" font-size="14" font-weight="600">Live Legend Est. ≈ +182 Elo (95% CI +115–+248, N=106)</text>
-    </g>
-
-    <g fill="#9CA4AF" font-size="14" text-anchor="end">
-      <text x="80" y="163">250</text>
-      <text x="80" y="228">200</text>
-      <text x="80" y="293">150</text>
-      <text x="80" y="358">100</text>
-      <text x="80" y="423">50</text>
-      <text x="80" y="488">0</text>
-    </g>
-
-    <g fill="none" stroke="#9098A3" stroke-width="1.25" stroke-linecap="round">
-      <path d="M402 297.1V337.4 M397 297.1H407 M397 337.4H407"/>
-      <path d="M946 203.5V250.3 M941 203.5H951 M941 250.3H951"/>
-      <path d="M1082 182.7V229.5 M1077 182.7H1087 M1077 229.5H1087"/>
-    </g>
-
-    <polyline points="130,483 266,425.8 402,317.9 538,280.2 674,267.2 810,255.5 946,226.9 1082,206.1" fill="none" stroke="#A1CCF3" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <g fill="#A1CCF3">
-      <circle cx="130" cy="483" r="4"/>
-      <circle cx="266" cy="425.8" r="4"/>
-      <circle cx="402" cy="317.9" r="4"/>
-      <circle cx="538" cy="280.2" r="4"/>
-      <circle cx="674" cy="267.2" r="4"/>
-      <circle cx="810" cy="255.5" r="4"/>
-      <circle cx="946" cy="226.9" r="4"/>
-      <circle cx="1082" cy="206.1" r="5" fill="#F1C777"/>
-    </g>
-
-    <g fill="#F3F5F7" font-size="17" font-weight="600" text-anchor="middle">
-      <text x="130" y="466">0</text>
-      <text x="266" y="409">+44</text>
-      <text x="402" y="286">+127</text>
-      <text x="538" y="264">+156</text>
-      <text x="674" y="251">+166</text>
-      <text x="810" y="241">+175</text>
-      <text x="946" y="192">+197</text>
-      <text x="1099" y="211" fill="#F1C777" font-size="20" font-weight="700" text-anchor="start">+213</text>
-    </g>
-
-    <g fill="#ADB4BD" font-size="16" text-anchor="middle">
-      <text x="130" y="522">GoldenPilot</text>
-      <text x="266" y="522">v5</text>
-      <text x="402" y="522">v6</text>
-      <text x="538" y="522">v6.2.3 R1</text>
-      <text x="674" y="522">v6.2.3 VP3</text>
-      <text x="810" y="522">S4</text>
-      <text x="946" y="522">S5</text>
-      <text x="1082" y="522" fill="#F1C777" font-weight="600">v7 (S8)</text>
-    </g>
-
-    <text x="60" y="579" fill="#9CA4AF" font-size="14">Baseline: GoldenPilot (0 Elo) · 95% CIs shown for v6, S5, v7 · Green dashed line: live Legend estimate from 106 clean post-v7 games (~+155–+170 adjusted).</text>
+  <desc id="desc">GoldenPilot 0, v5 +44, v6 +127, v6.2.3 R1 +156, v6.2.3 VP3 +166, S4 +175, S5 +197, v7 (S8) +213, B24 (vs v6) +274, v7.1 +293. 95% confidence intervals: v6 112–143, S5 179–215, v7 195–231, v7.1 270–316.</desc>
+  <rect width="1200" height="650" fill="#141619"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#F3F5F7">
+    <text x="59" y="76" font-size="42" font-weight="700" fill="#F3F5F7" text-anchor="start">HearthPilot Elo Ladder</text>
+    <text x="61" y="109" font-size="18" font-weight="400" fill="#ADB4BD" text-anchor="start">Cumulative Elo relative to GoldenPilot</text>
+    <text x="1034" y="69" font-size="30" font-weight="700" fill="#F1C777" text-anchor="end">+79.7 Elo</text>
+    <text x="1140" y="68" font-size="17" font-weight="500" fill="#C1C7CE" text-anchor="end">v7.1 vs v7</text>
+    <text x="1140" y="105" font-size="15" font-weight="500" fill="#6FD4A8" text-anchor="end">Params 171.9M → 102.4M (-40.5%) · 8 → 3 models</text>
+    <!-- x = 128 + 106i; y = 490 - 0.94 Elo. Halo radii use the unrounded model totals. -->
+    <path d="M94 161H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="166" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">350</text>
+    <path d="M94 208H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="213" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">300</text>
+    <path d="M94 255H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="260" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">250</text>
+    <path d="M94 302H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="307" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">200</text>
+    <path d="M94 349H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="354" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">150</text>
+    <path d="M94 396H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="401" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">100</text>
+    <path d="M94 443H1140" fill="none" stroke="#30353B" stroke-width="1"/>
+    <text x="81" y="448" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">50</text>
+    <path d="M94 490H1140" fill="none" stroke="#48505A" stroke-width="1"/>
+    <text x="81" y="495" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="end">0</text>
+    <text x="120" y="190" font-size="15" font-weight="600" fill="#C1C7CE" text-anchor="start">Halo size = parameter scale</text>
+    <circle cx="130" cy="231" r="8.4" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <text x="148.4" y="236" font-size="14" font-weight="500" fill="#C1C7CE" text-anchor="start">14M</text>
+    <circle cx="223" cy="231" r="16.1" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <text x="249.1" y="236" font-size="14" font-weight="500" fill="#C1C7CE" text-anchor="start">102M</text>
+    <circle cx="337" cy="231" r="19.8" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <text x="366.8" y="236" font-size="14" font-weight="500" fill="#C1C7CE" text-anchor="start">172M</text>
+    <path d="M94 318.92H1140" fill="none" stroke="#6FD4A8" stroke-width="1.5" stroke-dasharray="7 6" stroke-opacity="0.85"/>
+    <path d="M104 256.88V381.9 M99 256.88h10 M99 381.9h10" fill="none" stroke="#6FD4A8" stroke-width="1.6"/>
+    <circle cx="104" cy="318.92" r="3.5" fill="#6FD4A8"/>
+    <text x="120" y="290" font-size="14" font-weight="600" fill="#6FD4A8" text-anchor="start">Live Legend Est. ≈ +182 Elo (95% CI +115–+248, N=106)</text>
+    <path d="M128 490 L234 448.64 L340 370.62 L446 343.36 L552 333.96 L658 325.5 L764 304.82 L870 289.78 L976 232.44 L1082 214.58" fill="none" stroke="#A1CCF3" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M340 355.58V384.72 M335 355.58h10 M335 384.72h10" fill="none" stroke="#A1CCF3" stroke-width="1.6"/>
+    <path d="M764 287.9V321.74 M759 287.9h10 M759 321.74h10" fill="none" stroke="#A1CCF3" stroke-width="1.6"/>
+    <path d="M870 272.86V306.7 M865 272.86h10 M865 306.7h10" fill="none" stroke="#A1CCF3" stroke-width="1.6"/>
+    <path d="M1082 192.96V236.2 M1077 192.96h10 M1077 236.2h10" fill="none" stroke="#F1C777" stroke-width="1.6"/>
+    <circle cx="128" cy="490" r="4" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="128" cy="490" r="4" fill="#A1CCF3"/>
+    <circle cx="234" cy="448.64" r="5.2" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="234" cy="448.64" r="4" fill="#A1CCF3"/>
+    <circle cx="340" cy="370.62" r="8.4" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="340" cy="370.62" r="4" fill="#A1CCF3"/>
+    <circle cx="446" cy="343.36" r="10.1" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="446" cy="343.36" r="4" fill="#A1CCF3"/>
+    <circle cx="552" cy="333.96" r="10.1" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="552" cy="333.96" r="4" fill="#A1CCF3"/>
+    <circle cx="658" cy="325.5" r="19.4" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="658" cy="325.5" r="4" fill="#A1CCF3"/>
+    <circle cx="764" cy="304.82" r="18.6" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="764" cy="304.82" r="4" fill="#A1CCF3"/>
+    <circle cx="870" cy="289.78" r="19.8" fill="#A1CCF3" fill-opacity="0.20" stroke="#A1CCF3" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="870" cy="289.78" r="4" fill="#A1CCF3"/>
+    <circle cx="976" cy="232.44" r="16.1" fill="#5DD6C0" fill-opacity="0.20" stroke="#5DD6C0" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="976" cy="232.44" r="4" fill="#5DD6C0"/>
+    <circle cx="1082" cy="214.58" r="16.1" fill="#F1C777" fill-opacity="0.20" stroke="#F1C777" stroke-opacity="0.75" stroke-width="1.5"/>
+    <circle cx="1082" cy="214.58" r="4" fill="#F1C777"/>
+    <text x="128" y="470" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">0</text>
+    <text x="128" y="526" font-size="15" font-weight="600" fill="#F3F5F7" text-anchor="middle">GoldenPilot</text>
+    <text x="128" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">0M · rules</text>
+    <text x="234" y="420" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+44</text>
+    <text x="234" y="526" font-size="16" font-weight="600" fill="#F3F5F7" text-anchor="middle">v5</text>
+    <text x="234" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">0.9M · 3x</text>
+    <text x="340" y="420" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+127</text>
+    <text x="340" y="526" font-size="16" font-weight="600" fill="#F3F5F7" text-anchor="middle">v6</text>
+    <text x="340" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">13.6M · 1x</text>
+    <text x="446" y="381" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+156</text>
+    <text x="446" y="526" font-size="16" font-weight="600" fill="#F3F5F7" text-anchor="middle">v6.2.3 R1</text>
+    <text x="446" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">26.1M · 1x</text>
+    <text x="552" y="378" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+166</text>
+    <text x="552" y="526" font-size="15" font-weight="600" fill="#F3F5F7" text-anchor="middle">v6.2.3 VP3</text>
+    <text x="552" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">26.1M · 1x</text>
+    <text x="658" y="371" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+175</text>
+    <text x="658" y="526" font-size="16" font-weight="600" fill="#F3F5F7" text-anchor="middle">S4</text>
+    <text x="658" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">165.1M · 6x</text>
+    <text x="764" y="278" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+197</text>
+    <text x="764" y="526" font-size="16" font-weight="600" fill="#F3F5F7" text-anchor="middle">S5</text>
+    <text x="764" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">147.2M · 6x</text>
+    <text x="870" y="245" font-size="18" font-weight="700" fill="#F3F5F7" text-anchor="middle">+213</text>
+    <text x="870" y="526" font-size="16" font-weight="600" fill="#F3F5F7" text-anchor="middle">v7 (S8)</text>
+    <text x="870" y="552" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="middle">171.9M · 8x</text>
+    <text x="976" y="194" font-size="18" font-weight="700" fill="#5DD6C0" text-anchor="middle">+274</text>
+    <text x="976" y="526" font-size="15" font-weight="600" fill="#5DD6C0" text-anchor="middle">B24 (vs v6)</text>
+    <text x="976" y="552" font-size="14" font-weight="400" fill="#5DD6C0" text-anchor="middle">102.4M · 3x</text>
+    <text x="1082" y="186" font-size="20" font-weight="700" fill="#F1C777" text-anchor="middle">+293</text>
+    <text x="1082" y="526" font-size="16" font-weight="600" fill="#F1C777" text-anchor="middle">v7.1</text>
+    <text x="1082" y="552" font-size="14" font-weight="400" fill="#F1C777" text-anchor="middle">102.4M · 3x</text>
+    <path d="M914 188H932L961 217" fill="none" stroke="#5DD6C0" stroke-width="1.3"/>
+    <text x="904" y="193" font-size="15" font-weight="600" fill="#5DD6C0" text-anchor="end">Direct vs v6: 70.0% (52-deck 76.9%)</text>
+    <path d="M60 577H1140" fill="none" stroke="#373C43" stroke-width="1"/>
+    <text x="60" y="605" font-size="15" font-weight="400" fill="#C1C7CE" text-anchor="start">Whiskers: 95% confidence intervals. B24 uses live-budget search (K80); v7.1 uses the full 612-game Dev panel.</text>
+    <text x="60" y="631" font-size="14" font-weight="400" fill="#ADB4BD" text-anchor="start">Live Legend: estimated opponent strength from 106 clean games. Adjusted for live conditions: approximately +155 to +170 Elo.</text>
   </g>
 </svg>

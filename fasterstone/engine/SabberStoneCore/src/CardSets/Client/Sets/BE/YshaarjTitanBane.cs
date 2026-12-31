@@ -45,8 +45,11 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 OldGodRules.Power((g,c,s,t,stack) => {
                     var body = (Minion)s;
                     var adjacent = body.GetAdjacentMinions().Where(m => !m.IsDead).ToArray();
+                    // Sum in long before capping the gain. Health buffs increase maximum Health without healing damage.
+                    int addAtk = DamageArithmetic.Cap(Math.Min(adjacent.Sum(m => (long)m.AttackDamage), int.MaxValue - body.AttackDamage));
+                    int addHp = DamageArithmetic.Cap(Math.Min(adjacent.Sum(m => (long)m.Health), (long)int.MaxValue - body.BaseHealth));
                     Generic.AddEnchantmentBlock(g,Cards.FromId("BE_784t2e"),g.IdEntityDic[stack.Number2],body,
-                        adjacent.Sum(m => m.AttackDamage),adjacent.Sum(m => m.Health));
+                        addAtk,addHp);
                 })),
             OldGodRules.Branch("engine/old-god/yshaarj/spawn/v1",2,
                 OldGodRules.Power((g,c,s,t,stack) => {
