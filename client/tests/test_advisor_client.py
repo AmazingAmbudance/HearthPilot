@@ -2170,5 +2170,106 @@ class ClientConfigTests(unittest.TestCase):
         self.assertEqual(before, self.cfg.read_bytes())
 
 
+class MacOSUnlockPillTests(unittest.TestCase):
+    def test_toggle_click_through_shows_and_hides_unlock_pill_on_darwin(self):
+        app = AdvisorOverlayApp.__new__(AdvisorOverlayApp)
+        app.click_through = False
+        app.visible = True
+        app.unlock_win = None
+        app.root = Mock()
+        app.root.winfo_x.return_value = 20
+        app.root.winfo_y.return_value = 60
+        app.root.winfo_width.return_value = 400
+        app.lock_btn = Mock()
+        app.footer_var = Mock()
+        helper = Mock()
+        helper.set_macos_overlay_passthrough.return_value = True
+        fake_top = Mock()
+        fake_lbl = Mock()
+
+        with (
+            patch("client.overlay.sys.platform", "darwin"),
+            patch("client.overlay._macos_overlay", return_value=helper),
+            patch("client.overlay.tk.Toplevel", return_value=fake_top),
+            patch("client.overlay.tk.Label", return_value=fake_lbl),
+        ):
+            app.toggle_click_through()
+            self.assertTrue(app.click_through)
+            self.assertIs(app.unlock_win, fake_top)
+            helper.set_macos_overlay_passthrough.assert_called_with(True)
+            helper.configure_macos_overlay_window.assert_called_once()
+            fake_lbl.bind.assert_called_once()
+
+            # Hiding overlay destroys the unlock pill; showing schedules recreation.
+            app._close_profile_popup = Mock()
+            app.toggle_visible()
+            self.assertFalse(app.visible)
+            self.assertIsNone(app.unlock_win)
+            fake_top.destroy.assert_called_once()
+
+            app.toggle_visible()
+            self.assertTrue(app.visible)
+            self.assertEqual(2, app.root.after.call_count)
+
+            # Turning click-through off restores passthrough=False and keeps pill hidden.
+            app.toggle_click_through()
+            self.assertFalse(app.click_through)
+            self.assertIsNone(app.unlock_win)
+            helper.set_macos_overlay_passthrough.assert_called_with(False)
+
+    def test_macos_overlay_passthrough_targets_only_main_window(self):
+        from client import macos_overlay
+
+        calls = []
+
+        class FakeObjC:
+            def objc_getClass(self, name):
+                return name
+
+            def sel_registerName(self, name):
+                return name
+
+        def fake_cfunctype(_res, *_args):
+            def dispatch(_addr):
+                def call(target, sel, *args):
+                    calls.append((target, sel, args))
+                    if sel == b"sharedApplication":
+                        return 100
+                    if sel == b"windows":
+                        return 200
+                    if sel == b"count":
+                        return len(windows_list)
+                    if sel == b"objectAtIndex:":
+                        return windows_list[args[0]]
+                    return 0
+                return call
+            return dispatch
+
+        windows_list = [1001]
+        macos_overlay._MAIN_WINDOW = None
+        try:
+            with (
+                patch("client.macos_overlay.sys.platform", "darwin"),
+                patch("client.macos_overlay._appkit_runtime", return_value=(None, FakeObjC(), 0)),
+                patch("client.macos_overlay.ctypes.CFUNCTYPE", side_effect=fake_cfunctype),
+            ):
+                self.assertTrue(macos_overlay.configure_macos_overlay_window())
+                self.assertEqual(1001, macos_overlay._MAIN_WINDOW)
+
+                # Add an auxiliary unlock pill window and re-configure + toggle passthrough.
+                windows_list[:] = [1001, 2002]
+                calls.clear()
+                self.assertTrue(macos_overlay.configure_macos_overlay_window())
+                levels = {t: a[0] for t, s, a in calls if s == b"setLevel:"}
+                self.assertEqual({1001: 1000, 2002: 1001}, levels)
+
+                calls.clear()
+                self.assertTrue(macos_overlay.set_macos_overlay_passthrough(True))
+                ignore_calls = [(t, a[0]) for t, s, a in calls if s == b"setIgnoresMouseEvents:"]
+                self.assertEqual([(1001, True)], ignore_calls)
+        finally:
+            macos_overlay._MAIN_WINDOW = None
+
+
 if __name__ == "__main__":
     unittest.main()

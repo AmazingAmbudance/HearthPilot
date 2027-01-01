@@ -8,6 +8,8 @@ import sys
 MAC_VK_F8 = 100
 MAC_VK_F9 = 101
 
+_MAIN_WINDOW = None
+
 
 @lru_cache(maxsize=1)
 def _appkit_runtime():
@@ -23,6 +25,7 @@ def _appkit_runtime():
 
 
 def _own_windows(*, configure=False, passthrough=False):
+    global _MAIN_WINDOW
     if sys.platform != "darwin":
         return False
     try:
@@ -55,13 +58,18 @@ def _own_windows(*, configure=False, passthrough=False):
     for index in range(count):
         window = window_at(windows, selector(b"objectAtIndex:"), index)
         if configure:
+            if _MAIN_WINDOW is None:
+                _MAIN_WINDOW = window
             # CanJoinAllSpaces | FullScreenAuxiliary.
             sender(None, nsuint)(window, selector(b"setCollectionBehavior:"), 1 | (1 << 8))
-            sender(None, ctypes.c_long)(window, selector(b"setLevel:"), 1000)
+            level = 1000 if window == _MAIN_WINDOW else 1001
+            sender(None, ctypes.c_long)(window, selector(b"setLevel:"), level)
             set_bool(window, selector(b"setHidesOnDeactivate:"), False)
             sender(None)(window, selector(b"orderFrontRegardless"))
         else:
-            set_bool(window, selector(b"setIgnoresMouseEvents:"), passthrough)
+            is_main = window == _MAIN_WINDOW if _MAIN_WINDOW is not None else index == 0
+            if is_main:
+                set_bool(window, selector(b"setIgnoresMouseEvents:"), passthrough)
     return count > 0
 
 

@@ -3,6 +3,7 @@
 import ctypes
 import json
 import queue
+import signal
 import sys
 import threading
 import time
@@ -150,6 +151,7 @@ class AdvisorOverlayApp:
         self.running = True
         self.visible = True
         self.click_through = False
+        self.unlock_win = None
         self.current_log_path = None
         self.last_winrate = None
         self.req_seq = 0
@@ -157,6 +159,12 @@ class AdvisorOverlayApp:
         self.turn_eval_count = 0
         self.last_eval_turn = -1
         self.drag_offset = (0, 0)
+        if hasattr(signal, "SIGUSR1"):
+            try:
+                signal.signal(signal.SIGUSR1, lambda *_: self.ui_queue.put(("hotkey", "F9")))
+                signal.signal(signal.SIGUSR2, lambda *_: self.ui_queue.put(("hotkey", "F8")))
+            except (ValueError, OSError):
+                pass
         self._build_ui()
         self._start_background_threads()
 
@@ -457,6 +465,43 @@ class AdvisorOverlayApp:
         self.switch_profile(name)
 
 
+    def _hide_macos_unlock_pill(self):
+        win = getattr(self, "unlock_win", None)
+        if win is not None:
+            self.unlock_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+    def _show_macos_unlock_pill(self):
+        if sys.platform != "darwin" or not self.click_through or not self.visible:
+            self._hide_macos_unlock_pill()
+            return
+        self._hide_macos_unlock_pill()
+        self.root.update_idletasks()
+        x = self.root.winfo_x() + max(20, self.root.winfo_width() - 118)
+        y = self.root.winfo_y() + 38
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.attributes("-alpha", 0.95)
+        win.configure(bg="#0f766e")
+        win.geometry(f"108x26+{x}+{y}")
+        lbl = tk.Label(
+            win,
+            text="🔓 穿透中·点此解锁",
+            bg="#0f766e",
+            fg="white",
+            cursor="hand2",
+            font=(UI_FONT, 8, "bold"),
+        )
+        lbl.pack(fill=tk.BOTH, expand=True)
+        lbl.bind("<Button-1>", lambda _e: self.toggle_click_through())
+        self.unlock_win = win
+        win.update_idletasks()
+        _macos_overlay().configure_macos_overlay_window()
+
     def toggle_visible(self):
         self.visible = not self.visible
         if self.visible:
@@ -464,8 +509,11 @@ class AdvisorOverlayApp:
             self.root.attributes("-topmost", True)
             if sys.platform == "darwin":
                 self.root.after(50, self._configure_macos_window)
+                if self.click_through:
+                    self.root.after(80, self._show_macos_unlock_pill)
         else:
             self._close_profile_popup()
+            self._hide_macos_unlock_pill()
             self.root.withdraw()
 
     def _profile_menu_entries(self):
@@ -536,6 +584,11 @@ class AdvisorOverlayApp:
         self.click_through = enabled
         self.lock_btn.configure(text="穿透:开" if enabled else "穿透:关",
                                 bg="#0f766e" if enabled else "#232b40")
+        if sys.platform == "darwin":
+            if enabled:
+                self._show_macos_unlock_pill()
+            else:
+                self._hide_macos_unlock_pill()
 
     def _hotkey_loop(self):
         try:
@@ -1128,6 +1181,7 @@ class AdvisorOverlayApp:
         self._save_settings()
         _trace("overlay_closed")
         try:
+            self._hide_macos_unlock_pill()
             if daemon is not None:
                 daemon.stop()
         finally:
