@@ -476,3 +476,52 @@ def test_autonet_v4_wire_token_missing_from_v62(monkeypatch):
         assert blended[0][0] == base[0][0] and np.isfinite(blended[0][1]).all()
     finally:
         worker.close()
+
+
+@torch.inference_mode()
+def test_v62_mps_batch_dispatch_and_oom_retry(monkeypatch):
+    from v62.tokenizer import V62Tokenizer
+    from exp.v62.test_v62_search_value import _make_wire_row
+
+    tok = V62Tokenizer(cards={"A": [17]})
+    model = gpu.V622Model(gpu.V622Config(
+        vocab_size=64, d_model=32, n_heads=4, ptr_dim=8, ffn_dim=48,
+        n_reader_layers=1, n_game_layers=1, categorical=True, max_seq_len=64)).eval()
+    monkeypatch.setattr(gpu, "load_v62", lambda *_, **kwargs: (model, tok))
+    args = SimpleNamespace(device="cpu", max_batch=2, bf16=False, v62_cache=False,
+                           tokenizer=None, raw_heads=None)
+    worker = gpu.MixedWorker(args)
+    try:
+        worker.add_v62(0, Path("base.pt"), args)
+        vocab = worker.slots[0][1]
+        wire_id = vocab["A"]
+        r = _make_wire_row([], tag_ids=[wire_id], zones=[3])
+        r.update(deck=[wire_id], act_ids=[[wire_id, 0]], act_info=[[1, 1, 0, 0, 0]], act_flags=[[0] * 4])
+
+        # Exercise the device.type == "mps" branch without requiring Apple Silicon hardware.
+        worker.device = torch.device("mps")
+        calls = {"forward": 0, "empty_cache": 0}
+        real_forward = worker._forward_v62_group
+
+        def fake_forward(m, batch, use_q, opcode):
+            calls["forward"] += 1
+            if calls["forward"] == 1:
+                raise RuntimeError("MPS out of memory")
+            # Run on CPU tensor so test works on non-MPS CI runners too.
+            saved = worker.device
+            worker.device = torch.device("cpu")
+            try:
+                return real_forward(m, batch, use_q, opcode)
+            finally:
+                worker.device = saved
+
+        monkeypatch.setattr(worker, "_forward_v62_group", fake_forward)
+        fake_mps = SimpleNamespace(empty_cache=lambda: calls.__setitem__("empty_cache", calls["empty_cache"] + 1))
+        monkeypatch.setattr(gpu.torch, "mps", fake_mps, raising=False)
+
+        out = worker._predict_v62(model, 3, [r])
+        assert calls["forward"] == 2
+        assert calls["empty_cache"] == 1
+        assert len(out) == 1 and np.isfinite(out[0][0]) and np.isfinite(out[0][1]).all()
+    finally:
+        worker.close()

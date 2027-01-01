@@ -1094,6 +1094,14 @@ class MixedWorker(wire.InferenceWorker):
                 cache.put(key, results[dst[0]])
         return results
 
+    def _run_mps_batch(self, fn, model, batch, use_q, opcode):
+        try:
+            return fn(model, batch, use_q, opcode)
+        except RuntimeError:
+            if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                torch.mps.empty_cache()
+            return fn(model, batch, use_q, opcode)
+
     def _forward_v62_group(self, model, batch, use_q, opcode):
         if (self.device.type == "cuda"
                 and (self.eval2x_graph or self.eval2x_packed or (os.environ.get("STONE_GRAPH") == "1" and opcode != 2))
