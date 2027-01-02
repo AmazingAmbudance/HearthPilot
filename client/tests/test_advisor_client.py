@@ -500,6 +500,79 @@ class AdvisorClientTests(unittest.TestCase):
         self.tracker.feed_line("PowerProcessor.EndCurrentTaskList() - m_currentTaskList=45")
         self.assertEqual("choose", self.tracker.advisor_request()["type"])
 
+    def test_cthun_ritual_and_gaze_target_before_main_action(self):
+        feed = self.tracker.feed_line
+        step = "GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value="
+        choices = "GameState.DebugPrintEntityChoices() - "
+        feed(step + "MAIN_START_TRIGGERS")
+        feed(choices + "id=11 Player=Local TaskList=827 ChoiceType=GENERAL CountMin=1 CountMax=1")
+        feed(choices + "Source=[id=19 zone=SECRET cardId=BE_726 player=1]")
+        for i in range(4):
+            feed(choices + f"Entities[{i}]=[id={229 + i} zone=SETASIDE cardId=BE_013t{i + 1} player=1]")
+        feed("PowerProcessor.PrepareHistoryForCurrentTaskList() - m_currentTaskList=827")
+        self.assertIsNone(self.tracker.advisor_request())
+        feed("PowerProcessor.EndCurrentTaskList() - m_currentTaskList=827")
+        self.assertFalse(self.tracker.is_our_main_turn())
+        req = self.tracker.advisor_request()
+        self.assertIsNotNone(req)
+        self.assertEqual(("choose", "GENERAL", "BE_726"), (req["type"], req["choiceType"], req["choiceSource"]))
+        self.assertEqual(["BE_013t1", "BE_013t2", "BE_013t3", "BE_013t4"],
+                         [o["cardId"] for o in req["choiceOptions"]])
+
+        feed("GameState.SendChoices() - id=11 ChoiceType=GENERAL")
+        feed("GameState.SendChoices() - m_chosenEntities[0]=[id=231 zone=SETASIDE cardId=BE_013t3 player=1]")
+        self.assertIsNone(self.tracker.advisor_request())
+        feed(choices + "id=12 Player=Local TaskList= ChoiceType=TARGET CountMin=1 CountMax=1")
+        feed(choices + "Source=[id=19 zone=SECRET cardId=BE_726 player=1]")
+        feed(choices + "Entities[0]=[id=226 zone=PLAY cardId=JAIL_511t player=2]")
+        req = self.tracker.advisor_request()
+        self.assertIsNotNone(req)
+        self.assertEqual(("choose", "TARGET", "BE_013t3"), (req["type"], req["choiceType"], req["choiceEffect"]))
+        self.assertEqual(226, req["choiceOptions"][0]["entityId"])
+        feed("GameState.SendChoices() - id=12 ChoiceType=TARGET")
+        self.assertIsNone(self.tracker.advisor_request())
+
+    def test_turn_start_rejects_unrelated_choices(self):
+        feed = self.tracker.feed_line
+        power = "GameState.DebugPrintPower() - TAG_CHANGE "
+        choices = "GameState.DebugPrintEntityChoices() - "
+        feed(power + "Entity=GameEntity tag=STEP value=MAIN_START_TRIGGERS")
+        feed(choices + "id=11 Player=Local TaskList= ChoiceType=GENERAL CountMin=1 CountMax=1")
+        self.assertIsNone(self.tracker.advisor_request())
+        feed(choices + "Entities[0]=[id=74 zone=DECK cardId=CS2_182 player=1]")
+        self.assertIsNotNone(self.tracker.advisor_request())
+        for changes in ({"player": "Enemy"}, {"player": "Unknown"}, {"count_max": 2},
+                        {"discover_layout": False}, {"type": "MULLIGAN"}):
+            with self.subTest(changes=changes), patch.dict(self.tracker.pending_choice, changes):
+                self.assertIsNone(self.tracker.advisor_request())
+        feed(power + "Entity=2 tag=CURRENT_PLAYER value=0")
+        self.assertIsNone(self.tracker.advisor_request())
+        feed(power + "Entity=2 tag=CURRENT_PLAYER value=1")
+        feed(power + "Entity=GameEntity tag=STEP value=MAIN_END")
+        feed(choices + "id=12 Player=Local TaskList= ChoiceType=GENERAL CountMin=1 CountMax=1")
+        feed(choices + "Entities[0]=[id=75 zone=DECK cardId=CS2_120 player=1]")
+        self.assertIsNone(self.tracker.advisor_request())
+
+    def test_turn_start_choice_expires_even_if_confirmation_is_missing(self):
+        for change in ("STEP value=MAIN_START", "STEP value=MAIN_ACTION", "TURN value=7"):
+            with self.subTest(change=change):
+                tracker = make_tracker()
+                tracker.player_names["Local"] = 1
+                power = "GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag="
+                choices = "GameState.DebugPrintEntityChoices() - "
+                tracker.feed_line(power + "STEP value=MAIN_START_TRIGGERS")
+                tracker.feed_line(choices + "id=11 Player=Local ChoiceType=GENERAL CountMin=1 CountMax=1")
+                tracker.feed_line(choices + "Entities[0]=[id=74 zone=DECK cardId=CS2_182 player=1]")
+                self.assertEqual("choose", tracker.advisor_request()["type"])
+                tracker.feed_line(power + change)
+                self.assertIsNone(tracker.pending_choice)
+                self.assertIsNone(tracker.advisor_request())
+                tracker.feed_line(power + "STEP value=MAIN_ACTION")
+                options = "GameState.DebugPrintOptions() - "
+                tracker.feed_line(options + "id=4")
+                tracker.feed_line(options + "option 0 type=END_TURN mainEntity= error=INVALID errorParam=")
+                self.assertEqual("advise", tracker.advisor_request()["type"])
+
     def test_mulligan_count_max_4_without_coin_entity_still_sets_offer(self):
         power = "GameState.DebugPrintPower() - "
         offer = "GameState.DebugPrintEntityChoices() - "
@@ -1457,6 +1530,38 @@ class OverlayTests(unittest.TestCase):
         app._request_current_advice()
         app._submit_advice.assert_called_once_with(tracker.advisor_request())
         self.assertEqual("choose", app._submit_advice.call_args.args[0]["type"])
+
+    def test_live_dispatch_geddon_draw_replacement(self):
+        # Simulate a draw replacement with and without a visible source card ID.
+        cases = (
+            ("MAIN_START", "[id=80 cardId=CATA_591e player=1]", "DECK", 3),
+            ("MAIN_DRAW", "80", "SETASIDE", 2),
+            ("MAIN_START_TRIGGERS", "[id=80 cardId=CATA_591 player=1]", "DECK", 1),
+        )
+        for step, source, zone, count in cases:
+            with self.subTest(step=step, count=count):
+                app = self.make_app()
+                app._submit_advice = Mock()
+                app.tracker.player_names["Local"] = 1
+                feed = app.tracker.feed_line
+                feed("GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=" + step)
+                feed("GameState.DebugPrintPower() - BLOCK_START BlockType=TRIGGER")
+                choices = "GameState.DebugPrintEntityChoices() - "
+                feed(choices + "id=7 Player=Local TaskList=45 ChoiceType=GENERAL CountMin=1 CountMax=1")
+                feed(choices + "Source=" + source)
+                cards = ("CS2_182", "CS2_120", "CS2_200")[:count]
+                for i, cid in enumerate(cards):
+                    feed(choices + f"Entities[{i}]=[id={70 + i} zone={zone} cardId={cid} player=1]")
+                feed("PowerProcessor.EndCurrentTaskList() - m_currentTaskList=44")
+                app._request_current_advice()
+                app._submit_advice.assert_not_called()
+                feed("PowerProcessor.EndCurrentTaskList() - m_currentTaskList=45")
+                app._request_current_advice()
+                app._request_current_advice()
+                app._submit_advice.assert_called_once()
+                req = app._submit_advice.call_args.args[0]
+                self.assertEqual(("choose", "GENERAL"), (req["type"], req["choiceType"]))
+                self.assertEqual(list(range(70, 70 + count)), [o["entityId"] for o in req["choiceOptions"]])
 
     def test_live_dispatch_routes_discover_and_mulligan_to_distinct_requests(self):
         app = self.make_app()

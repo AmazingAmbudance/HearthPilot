@@ -1050,6 +1050,9 @@ class PowerLogTracker:
                 self._observe_progress_entity(e, tag, ref_fields.get("cardId", ""), ref_player, ref_fields.get("zone", ""))
                 if tag in ("CURRENT_PLAYER", "STEP", "TURN") and val != prev_val:
                     self.options_id = None
+                    # Discard a stale prompt if the log missed its confirmation.
+                    if eid == self.game_entity_id and tag in ("STEP", "TURN") and self._is_turn_start_choice():
+                        self.pending_choice = None
                 if tag == "TURN" and eid == self.game_entity_id:
                     self.own_gained_armor_this_turn = False
                     self._event_turn_advance(_to_int(val))
@@ -1186,6 +1189,7 @@ class PowerLogTracker:
             count_min = re.search(r"\bCountMin=(\d+)\b", body)
             self.pending_choice["count_min"] = int(count_min.group(1)) if count_min else None
             game = self.entities.get(self.game_entity_id)
+            self.pending_choice["step"] = game.tag("STEP") if game is not None else None
             current_turn = game.itag("TURN") if game is not None else self.event_turn
             if (self.pending_choice["type"] == "TARGET"
                     and self.last_chosen_turn == current_turn):
@@ -1461,15 +1465,23 @@ class PowerLogTracker:
         return req
 
     def is_our_main_turn(self):
+        return self._is_our_step("MAIN_ACTION")
+
+    def _is_our_step(self, step):
         if not self.in_game or self.local_player_id is None:
             return False
         g = self.entities.get(self.game_entity_id)
-        if g is None or g.tag("STEP") != "MAIN_ACTION":
+        if g is None or g.tag("STEP") != step:
             return False
         peid = self.players.get(self.local_player_id)
         if peid is None:
             return False
         return self.entities.get(peid, EntityState(0)).itag("CURRENT_PLAYER") == 1
+
+    def _is_turn_start_choice(self):
+        choice = self.pending_choice
+        return (choice is not None and choice.get("type") in ("GENERAL", "TARGET")
+                and choice.get("step") in ("MAIN_START_TRIGGERS", "MAIN_START", "MAIN_DRAW"))
 
     def _mulligan_input(self):
         player = self.entities.get(self.players.get(self.local_player_id))
@@ -1567,11 +1579,16 @@ class PowerLogTracker:
     def advisor_request(self):
         if self.mulligan_offer and self.mulligan_kept is None and self._mulligan_input():
             return self.mulligan_offer[1]
-        if not self.is_our_main_turn():
+        choice = self.pending_choice
+        # Turn-start triggers and draw replacements wait for a choice before MAIN_ACTION.
+        if self._is_turn_start_choice():
+            if (not self._is_our_step(choice["step"])
+                    or self.player_names.get(choice["player"]) != self.local_player_id):
+                return None
+        elif not self.is_our_main_turn():
             return None
         if not self.client_animations_idle():
             return None
-        choice = self.pending_choice
         if choice and choice["type"] == "GENERAL":
             if self.has_task_list_stream and choice.get("task_list") and self.last_ended_task_list < choice["task_list"]:
                 return None
